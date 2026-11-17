@@ -17,7 +17,11 @@ from prompt import SYSTEM_PROMPT
 logger = logging.getLogger(__name__)
 
 
-def live_config(system_prompt: str | None = None, extra_config: dict | None = None) -> dict:
+def live_config(
+    system_prompt: str | None = None,
+    extra_config: dict | None = None,
+    voice: str | None = None,
+) -> dict:
     """Gemini Live session config. Optional settings are only sent when set,
     so an unset env var keeps the model default."""
     return {
@@ -27,7 +31,7 @@ def live_config(system_prompt: str | None = None, extra_config: dict | None = No
         "speech_config": {
             "voice_config": {
                 "prebuilt_voice_config": {
-                    "voice_name": GEMINI_VOICE_NAME,
+                    "voice_name": voice or GEMINI_VOICE_NAME,
                 }
             }
         },
@@ -45,10 +49,13 @@ def live_config(system_prompt: str | None = None, extra_config: dict | None = No
 
 
 class GeminiLiveClient:
-    def __init__(self):
+    def __init__(self, *, api_key: str | None = None, model: str | None = None, voice: str | None = None):
+        # Event flow keeps the env-configured credentials; the academy injects its own.
+        self.model = model or GEMINI_LIVE_MODEL
+        self.voice = voice or GEMINI_VOICE_NAME
         self.client = genai.Client(
             http_options={"api_version": "v1beta"},
-            api_key=GEMINI_API_KEY,
+            api_key=api_key or GEMINI_API_KEY,
         )
         self._ctx = None
         self.session = None
@@ -73,10 +80,10 @@ class GeminiLiveClient:
     async def connect(
         self, system_prompt: str | None = None, extra_config: dict | None = None
     ):
-        config = live_config(system_prompt, extra_config)
+        config = live_config(system_prompt, extra_config, self.voice)
 
         ctx = self.client.aio.live.connect(
-            model=GEMINI_LIVE_MODEL, config=config
+            model=self.model, config=config
         )
         self.session = await ctx.__aenter__()
         self._ctx = ctx

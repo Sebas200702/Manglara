@@ -32,7 +32,12 @@ from process_layout import layout_error, workers_from_env
 from pdf.digest import build_knowledge_context
 from pdf.retrieval import retrieve_context
 from pdf.router import router as pdf_router
-from prompt import CONTEXT_NOTE, LANGUAGE_REMINDER, build_system_prompt
+from prompt import (
+    CONTEXT_NOTE,
+    FOLLOW_UP_CONTEXT_NOTE,
+    LANGUAGE_REMINDER,
+    build_system_prompt,
+)
 from turn_metrics import TurnMetrics
 from voice_admission import BUSY_MESSAGE, ORIGIN_MESSAGE, VoiceAdmission
 from voice_watchdog import SessionWatchdog
@@ -250,6 +255,9 @@ async def _voice_session(ws: WebSocket):
 
     async def run_retrieval(text: str):
         turn = metrics.turn
+        # Only the first question may be greeted; later notes say not to
+        # greet again (the model cannot count its own turns).
+        note = CONTEXT_NOTE if lang["turn"] == 0 else FOLLOW_UP_CONTEXT_NOTE
         started = time.monotonic()
         try:
             active = await list_active_documents()
@@ -259,7 +267,7 @@ async def _voice_session(ws: WebSocket):
             names = {d["id"]: d["name"] for d in active if d.get("name")}
             context = await retrieve_context(doc_ids, text, names=names)
             if context:
-                await gemini.inject_context(CONTEXT_NOTE + "\n\n" + context)
+                await gemini.inject_context(note + "\n\n" + context)
                 metrics.context_injected((time.monotonic() - started) * 1000, turn)
                 logger.info("[rag] injected %d chars of context", len(context))
         except Exception as e:

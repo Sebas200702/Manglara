@@ -35,6 +35,7 @@ from pdf.router import router as pdf_router
 from prompt import (
     CONTEXT_NOTE,
     FOLLOW_UP_CONTEXT_NOTE,
+    GREETED_NOTE,
     LANGUAGE_REMINDER,
     build_system_prompt,
 )
@@ -232,10 +233,18 @@ async def _voice_session(ws: WebSocket):
         if record:
             logger.info("[metric] turn %s", json.dumps(record))
 
+    greeting = {"done": False}
+
     async def on_turn_complete():
         watchdog.touch()
         log_turn()
         await ws.send_json({"type": "turn_complete"})
+        # After the first answer, before the next question: say once that the
+        # greeting is done (the per-question note arrives too late in voice).
+        if not greeting["done"] and lang["turn"] > 0:
+            greeting["done"] = True
+            await gemini.inject_context(GREETED_NOTE)
+            logger.info("[greet] nota de saludo hecho inyectada")
 
     async def on_interrupted():
         log_turn()

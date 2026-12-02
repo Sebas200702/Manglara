@@ -392,6 +392,12 @@ def test_only_the_first_turn_is_told_to_greet():
           "follow-up note never asks to greet")
     check("salvo que la persona te salude" in FOLLOW_UP_CONTEXT_NOTE,
           "follow-up note greets back only when greeted")
+    from prompt import GREETED_NOTE
+    check(TwoQuestionGemini.injected.count(GREETED_NOTE) == 1,
+          "after the first answer: one note that the greeting is done")
+    greeted_at = TwoQuestionGemini.injected.index(GREETED_NOTE)
+    check(TwoQuestionGemini.injected.index(notes[1]) > greeted_at,
+          "greeting-done note lands before the second question")
 
 
 class LeavingSocket(FakeSocket):

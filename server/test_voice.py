@@ -342,6 +342,58 @@ def test_turn_metric_logged_without_transcript():
           "metric lines never carry transcript text")
 
 
+class TwoQuestionGemini(FakeGemini):
+    """The visitor asks two questions in a row in the same session."""
+
+    injected: list[str] = []
+
+    async def inject_context(self, text):
+        TwoQuestionGemini.injected.append(text)
+
+    async def receive_loop(self):
+        for question in (
+            "¿Cuántos módulos tiene el currículo Habilidades Verdes para la Vida?",
+            "¿Y qué temas trabaja el módulo dos del currículo de habilidades verdes?",
+        ):
+            await self.on_user_partial_transcript(question)
+            await asyncio.sleep(0.05)  # let the retrieval task inject
+            await self.on_user_turn_complete(question)
+            await self.turn_complete_callback()
+        await asyncio.Event().wait()
+        yield b""  # pragma: no cover
+
+
+def test_only_the_first_turn_is_told_to_greet():
+    from prompt import CONTEXT_NOTE, FOLLOW_UP_CONTEXT_NOTE
+
+    async def one_doc():
+        return [{"id": "d1", "name": "Cartilla"}]
+
+    async def context(ids, text, names=None):
+        return "[Página 3]\n5 módulos"
+
+    saved = (main.list_active_documents, main.retrieve_context)
+    main.list_active_documents = one_doc
+    main.retrieve_context = context
+    main.GeminiLiveClient = TwoQuestionGemini
+    TwoQuestionGemini.injected = []
+    try:
+        _use(VoiceAdmission())
+        asyncio.run(asyncio.wait_for(main.ws_voice(LingeringSocket()), timeout=2))
+    finally:
+        main.list_active_documents, main.retrieve_context = saved
+        main.GeminiLiveClient = FakeGemini
+    notes = [t for t in TwoQuestionGemini.injected if t.startswith("[Contexto")]
+    check(len(notes) == 2, "each question injects one context note")
+    check(notes[0].startswith(CONTEXT_NOTE + "\n\n"), "first question: note allows the greeting")
+    check(notes[1].startswith(FOLLOW_UP_CONTEXT_NOTE + "\n\n"),
+          "second question: follow-up note, no greeting")
+    check("saluda en una sola frase" not in FOLLOW_UP_CONTEXT_NOTE,
+          "follow-up note never asks to greet")
+    check("salvo que la persona te salude" in FOLLOW_UP_CONTEXT_NOTE,
+          "follow-up note greets back only when greeted")
+
+
 class LeavingSocket(FakeSocket):
     """Browser that closed the tab while Gemini was connecting."""
 
@@ -565,6 +617,7 @@ if __name__ == "__main__":
     test_live_config_defaults_send_no_temperature_or_vad()
     test_voice_vad_silence_is_configurable()
     test_turn_metric_logged_without_transcript()
+    test_only_the_first_turn_is_told_to_greet()
     test_browser_leaving_before_ready_closes_gemini()
     test_model_speech_counts_as_activity()
     test_go_away_reconnects_without_ending_session()

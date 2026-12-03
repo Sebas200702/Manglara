@@ -34,7 +34,9 @@ async def voice(ws: WebSocket):
     accepted = False
     stage = "SESSION_UNAVAILABLE"
     started = time.monotonic()
-    usage = {"durationSeconds": 0, "audioInputSeconds": 0, "audioOutputSeconds": 0, "inputCharacters": 0}
+    # Solo conteos: nunca texto de preguntas ni respuestas. Canal "voice" si llegó audio de micrófono.
+    usage = {"durationSeconds": 0, "audioInputSeconds": 0, "audioOutputSeconds": 0, "inputCharacters": 0,
+             "channel": "text", "questions": 0, "answers": 0}
     try:
         academic = AcademicContext.model_validate(await gateway_call("/internal/session", {"token": token})).model_dump()
         require_view(academic, ws.query_params.get("view"))
@@ -67,11 +69,21 @@ async def voice(ws: WebSocket):
         async def turn_complete():
             await ws.send_json({"type": "turn_complete"})
 
+        async def spoken_question(_text):
+            usage["questions"] += 1
+
+        model_turn_complete = gate.complete if gate else turn_complete
+
+        async def counted_turn_complete():
+            usage["answers"] += 1
+            await model_turn_complete()
+
         async def interrupted():
             await ws.send_json({"type": "interrupted"})
 
         gemini.transcript_callback = gate.transcript if gate else transcript
-        gemini.turn_complete_callback = gate.complete if gate else turn_complete
+        gemini.turn_complete_callback = counted_turn_complete
+        gemini.on_user_turn_complete = spoken_question
         gemini.interrupt_callback = gate.interrupt if gate else interrupted
         await ws.send_json({"type": "session_ready"})
         last_seen = time.monotonic()
@@ -97,11 +109,13 @@ async def voice(ws: WebSocket):
                     if gate:
                         gate.begin_text(data)
                     usage["inputCharacters"] += len(data)
+                    usage["questions"] += 1
                     await gemini.send_text(data)
                 elif kind == "audio" and isinstance(data, str):
                     pcm = base64.b64decode(data, validate=True)
                     if len(pcm) > 32000:
                         raise ValueError("ACADEMIC_AUDIO_LIMIT")
+                    usage["channel"] = "voice"
                     # Voz pausada durante generación/revisión/reproducción: no mezclar turnos.
                     if not gate or gate.accepts_input:
                         usage["audioInputSeconds"] += len(pcm) / 32000

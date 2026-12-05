@@ -5,7 +5,7 @@ Uso (desde la raíz del repositorio):
     python3 radicacion/verificar_paquete.py /ruta/a/MANGLARA_v1.0_codigo_fuente.zip
 
 Comprueba:
-  1. Que el SHA-256 del ZIP coincide con el de los Documentos 01, 04 y 07.
+  1. Que el SHA-256 del ZIP es el vigente (Otrosí No. 1) o el original de los Documentos 01, 04 y 07.
   2. Que cada archivo coincide con su línea de MANIFIESTO_SHA256.txt.
   3. Que cada archivo es idéntico al del commit congelado c340dc517cb9.
   4. Que no hay rutas excluidas por el Documento 04 (activos, cartillas, etc.).
@@ -17,7 +17,10 @@ import subprocess
 import sys
 import zipfile
 
-SHA256_ESPERADO = "31f50b415ba4ae3abb1251e15aca1625cbad0e2fd24e91c398bc2de44a2f1c3b"
+# Hash vigente: paquete regenerado con reconstruir_paquete.sh (Otrosí No. 1 al Documento 07).
+# El hash original de los Documentos 01, 04 y 07 se mantiene como referencia histórica.
+SHA256_VIGENTE = "2245fd1153b11b28d440fb72c45512ebf5fc249e88b47a107703accc031f1db1"
+SHA256_ORIGINAL = "31f50b415ba4ae3abb1251e15aca1625cbad0e2fd24e91c398bc2de44a2f1c3b"
 COMMIT = "c340dc517cb924685e90eee74e85447a20e2fa7d"
 PREFIJO = "MANGLARA_v1.0/"
 EXCLUIDAS = re.compile(
@@ -46,7 +49,9 @@ def main(ruta_zip):
     datos = open(ruta_zip, "rb").read()
     h = hashlib.sha256(datos).hexdigest()
     print(f"Archivo: {ruta_zip} ({len(datos) / 1024:.0f} KB)\nSHA-256: {h}\n")
-    ok(h == SHA256_ESPERADO, "SHA-256 del ZIP coincide con los Documentos 01, 04 y 07")
+    if h == SHA256_ORIGINAL:
+        print("  nota  es el ZIP original de los Documentos 01, 04 y 07 (antes del Otrosí No. 1)")
+    ok(h in (SHA256_VIGENTE, SHA256_ORIGINAL), "SHA-256 del ZIP es el vigente (Otrosí No. 1) o el original")
 
     z = zipfile.ZipFile(ruta_zip)
     archivos = {i.filename: z.read(i) for i in z.infolist() if not i.is_dir()}

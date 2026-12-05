@@ -2,13 +2,11 @@
 # Reconstruye el contenido de MANGLARA_v1.0_codigo_fuente.zip desde el commit
 # congelado, aplicando las exclusiones del Documento 04.
 #
-# IMPORTANTE: el CONTENIDO resultante es idéntico al depositado (140 archivos +
-# MANIFIESTO_SHA256.txt; 108 archivos de código; 15.503 líneas), pero el ZIP NO
-# tendrá el mismo SHA-256 que el original: el hash depende de la herramienta y
-# opciones de compresión usadas en el equipo del responsable técnico. Para
-# radicar se debe usar el ZIP ORIGINAL en custodia. Esta reconstrucción sirve
-# solo para auditar el contenido o como último recurso (en ese caso habría que
-# actualizar el hash en los Documentos 01, 04 y 07).
+# Genera el paquete vigente: SHA-256
+#   2245fd1153b11b28d440fb72c45512ebf5fc249e88b47a107703accc031f1db1
+# (141 archivos; 108 de código; 15.503 líneas), adoptado por el Otrosí No. 1 al
+# contrato de cesión (Documento 07). El resultado es reproducible con Info-ZIP
+# Zip 3.0: la misma entrada produce siempre el mismo archivo.
 #
 # Uso: radicacion/reconstruir_paquete.sh <carpeta_de_salida>
 set -euo pipefail

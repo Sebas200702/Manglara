@@ -27,6 +27,53 @@ GEMINI_DIGEST_MODEL = os.getenv("GEMINI_DIGEST_MODEL", "models/gemini-3.5-flash"
 GEMINI_VOICE_NAME = os.getenv("GEMINI_VOICE_NAME", "Zephyr")
 PORT = int(os.getenv("PORT", "8000"))
 
+# --- Costo de la sesión Live -----------------------------------------------
+# Gemini Live cobra TODO el contexto (instrucción de sistema + historial) en
+# cada turno, así que el costo crece con el tamaño del contexto, no solo con los
+# minutos de voz. Tres palancas, todas ajustables por entorno:
+#
+# 1. Compresión de ventana deslizante: al llegar a LIVE_COMPRESSION_TRIGGER_TOKENS
+#    el servidor descarta los turnos más viejos hasta quedar en
+#    LIVE_COMPRESSION_TARGET_TOKENS. La instrucción de sistema nunca se descarta,
+#    así que el conocimiento precargado no se pierde. 0 en el trigger la apaga.
+#    La instrucción de sistema pesa ~12k tokens (prompt ~3.7k + digestos ~8k):
+#    trigger y target deben quedar por encima de eso, o la ventana no deja
+#    espacio para el historial y comprime en cada turno. Medido en simulación:
+#    el historial crece ~1.000 tokens por turno y el target cuenta la instrucción
+#    de sistema. Con 24k/16k quedan entre ~4k y ~12k tokens de conversación
+#    (4 a 12 turnos de memoria). Bajar a 18k/14.5k ahorra ~10 % por turno pero
+#    deja solo 2 a 5 turnos de memoria: se mantiene 24k para no perder hilo.
+LIVE_COMPRESSION_TRIGGER_TOKENS = int(os.getenv("LIVE_COMPRESSION_TRIGGER_TOKENS", "24000"))
+LIVE_COMPRESSION_TARGET_TOKENS = int(os.getenv("LIVE_COMPRESSION_TARGET_TOKENS", "16000"))
+# 2. Conocimiento precargado en la instrucción de sistema (caracteres de digest).
+#    36.000 cubre todas las cartillas del currículo (módulos + introducción,
+#    ~34.700 chars); los documentos complementarios (informes, webinars) se
+#    anuncian por nombre y se recuperan por búsqueda (RAG). Bajarlo a 24.000
+#    deja la introducción también en RAG y ahorra ~2.700 tokens por turno.
+KNOWLEDGE_PRELOAD_MAX_CHARS = int(os.getenv("KNOWLEDGE_PRELOAD_MAX_CHARS", "36000"))
+# 3. Contexto recuperado por turno (RAG): menos fragmentos y sin repetir los
+#    que ya se inyectaron hace poco en la misma conversación.
+RAG_TOP_K = int(os.getenv("RAG_TOP_K", "5"))
+RAG_MAX_CHARS = int(os.getenv("RAG_MAX_CHARS", "2800"))
+
+
+# 4. Duración máxima de una llamada (segundos). Al cumplirse, el servidor cierra
+#    la sesión: es el tope de tiempo que se promete en el presupuesto de las
+#    demostraciones (2700 = 45 min). 0 = sin tope.
+LIVE_SESSION_MAX_SECONDS = int(os.getenv("LIVE_SESSION_MAX_SECONDS", "0"))
+
+
+def live_compression_config() -> dict:
+    """`context_window_compression` para la config Live ({} si está apagada)."""
+    if LIVE_COMPRESSION_TRIGGER_TOKENS <= 0:
+        return {}
+    return {
+        "context_window_compression": {
+            "trigger_tokens": LIVE_COMPRESSION_TRIGGER_TOKENS,
+            "sliding_window": {"target_tokens": LIVE_COMPRESSION_TARGET_TOKENS},
+        }
+    }
+
 # Orígenes extra del frontend con permiso CORS (coma-separados), p. ej. la web
 # desplegada: la pantalla de reuniones llama a la API REST del backend.
 CORS_ALLOW_ORIGINS = [

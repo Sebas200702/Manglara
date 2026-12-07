@@ -5,7 +5,12 @@ from typing import AsyncIterator, Callable, Any
 from google import genai
 from google.genai import types
 
-from config import GEMINI_API_KEY, GEMINI_LIVE_MODEL, GEMINI_VOICE_NAME
+from config import (
+    GEMINI_API_KEY,
+    GEMINI_LIVE_MODEL,
+    GEMINI_VOICE_NAME,
+    live_compression_config,
+)
 from prompt import SYSTEM_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -50,6 +55,8 @@ class GeminiLiveClient:
             "system_instruction": {
                 "parts": [{"text": system_prompt or SYSTEM_PROMPT}]
             },
+            # Tope al contexto que se cobra en cada turno (ver config.py).
+            **live_compression_config(),
             **(extra_config or {}),
         }
 
@@ -176,7 +183,29 @@ class GeminiLiveClient:
                         self._receiving_output = False
 
                     if sc.turn_complete:
-                        logger.info("[gemini] turn complete")
+                        usage = getattr(response, "usage_metadata", None)
+                        if usage:
+                            # Lo que se cobró en este turno: sirve para verificar
+                            # que la compresión mantiene el contexto acotado.
+                            # Desglose por modalidad (texto/audio): el precio de
+                            # entrada difiere, así que sin esto el costo es un rango.
+                            def _by_modality(details) -> str:
+                                return ",".join(
+                                    f"{getattr(d.modality, 'name', d.modality)}={d.token_count}"
+                                    for d in (details or [])
+                                ) or "-"
+
+                            logger.info(
+                                "[gemini] turn complete (tokens: prompt=%s response=%s total=%s"
+                                " | in[%s] out[%s])",
+                                getattr(usage, "prompt_token_count", None),
+                                getattr(usage, "response_token_count", None),
+                                getattr(usage, "total_token_count", None),
+                                _by_modality(getattr(usage, "prompt_tokens_details", None)),
+                                _by_modality(getattr(usage, "response_tokens_details", None)),
+                            )
+                        else:
+                            logger.info("[gemini] turn complete")
                         self._receiving_output = False
                         self._user_text_buffer = ""
                         if self.turn_complete_callback:

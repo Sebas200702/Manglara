@@ -7,13 +7,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
-from config import CORS_ALLOW_ORIGINS, MEETING_WEB_URL, PORT
+from config import CORS_ALLOW_ORIGINS, LIVE_SESSION_MAX_SECONDS, MEETING_WEB_URL, PORT
 from db import list_active_documents
 from gemini_client import GeminiLiveClient
 from knowledge.router import auth_router, router as knowledge_router
 from meeting.router import router as meeting_router, ws_router as meeting_ws_router
 from pdf.digest import build_knowledge_context
-from pdf.retrieval import retrieve_context
+from pdf.retrieval import RecentChunks, retrieve_context
 from pdf.router import router as pdf_router
 from prompt import CONTEXT_NOTE, LANGUAGE_REMINDER, build_system_prompt
 
@@ -113,6 +113,7 @@ async def ws_voice(ws: WebSocket):
         await ws.send_json({"type": "interrupted"})
 
     rag = {"fired": False, "debounce": None}
+    recent_chunks = RecentChunks()  # no reinyectar fragmentos recientes (se cobran por turno)
     # Refuerzo del idioma: el modelo detecta el idioma de la persona (no hay
     # lista de idiomas en Python: la detecta el modelo, que es mucho mejor),
     # pero el prompt y las cartillas están en español y, con el contexto
@@ -130,7 +131,7 @@ async def ws_voice(ws: WebSocket):
             doc_ids = [d["id"] for d in active]
             if not doc_ids:
                 return
-            context = await retrieve_context(doc_ids, text)
+            context = await retrieve_context(doc_ids, text, recent=recent_chunks)
             if context:
                 await gemini.inject_context(CONTEXT_NOTE + "\n\n" + context)
                 logger.info("[rag] injected %d chars of context", len(context))
@@ -217,8 +218,22 @@ async def ws_voice(ws: WebSocket):
         except Exception as e:
             logger.error(f"[gemini] Error in gemini_to_ws: {e}")
 
+    async def enforce_time_limit():
+        """Corta la llamada al cumplirse LIVE_SESSION_MAX_SECONDS."""
+        await asyncio.sleep(LIVE_SESSION_MAX_SECONDS)
+        logger.info("[ws] límite de %ds alcanzado: cerrando la sesión", LIVE_SESSION_MAX_SECONDS)
+        try:
+            await ws.send_json({"type": "error", "message": "Tiempo máximo de la sesión alcanzado"})
+            await ws.close()
+        except Exception:
+            pass
+        await gemini.close()
+
+    tasks = [ws_to_gemini(), gemini_to_ws()]
+    if LIVE_SESSION_MAX_SECONDS > 0:
+        tasks.append(enforce_time_limit())
     try:
-        await asyncio.gather(ws_to_gemini(), gemini_to_ws())
+        await asyncio.gather(*tasks)
     except Exception as e:
         logger.error(f"[ws] Session error: {e}")
     finally:

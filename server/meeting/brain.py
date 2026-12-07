@@ -21,11 +21,11 @@ import logging
 import time
 from typing import Awaitable, Callable
 
-from config import MEETING_VAD_SILENCE_MS
+from config import MEETING_VAD_SILENCE_MS, live_compression_config
 from db import list_active_documents
 from gemini_client import GeminiLiveClient
 from pdf.digest import build_knowledge_context
-from pdf.retrieval import retrieve_context
+from pdf.retrieval import RecentChunks, retrieve_context
 from prompt import CONTEXT_NOTE
 from .prompt import build_meeting_prompt
 
@@ -46,8 +46,11 @@ def _live_config() -> dict:
     config: dict = {
         # Sin esto el contexto crece sin tope (audio + RAG por turno) y la
         # sesión de solo audio muere a los ~15 min: Manglara queda "trabada"
-        # mientras reconecta y olvida la conversación.
-        "context_window_compression": {"sliding_window": {}},
+        # mientras reconecta y olvida la conversación. Mismo tope que la
+        # llamada 1:1 (config.live_compression_config); si el operador lo apaga
+        # por entorno, la reunión conserva la compresión con los valores del
+        # servidor, porque sin ella la sesión no sobrevive.
+        **(live_compression_config() or {"context_window_compression": {"sliding_window": {}}}),
     }
     if MEETING_VAD_SILENCE_MS > 0:
         config["realtime_input_config"] = {
@@ -78,6 +81,7 @@ class MeetingBrain:
         self._task: asyncio.Task | None = None
         self._stopping = False
         self._knowledge = ""
+        self._recent_chunks = RecentChunks()
         # Instante (monotonic) en que termina de sonar el audio ya enviado.
         self._play_until = 0.0
         # Handle de reanudación de la última sesión (None = empezar de cero).
@@ -248,7 +252,7 @@ class MeetingBrain:
             doc_ids = [d["id"] for d in docs]
             if not doc_ids:
                 return
-            context = await retrieve_context(doc_ids, text)
+            context = await retrieve_context(doc_ids, text, recent=self._recent_chunks)
             if context:
                 await gemini.inject_context(CONTEXT_NOTE + "\n\n" + context)
                 logger.info("[brain] contexto RAG inyectado: %d chars", len(context))

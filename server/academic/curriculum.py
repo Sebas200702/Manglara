@@ -56,8 +56,29 @@ def lesson_source(academic: dict, root: Path | None = None) -> str:
     return text
 
 
+# Gemini Live bills the whole system instruction on every turn, so a long page
+# would re-send tens of thousands of tokens each time (and leave no room for the
+# sliding window, see config.live_compression_config). Default ~36k chars, the
+# same budget as the public voice chat's preloaded knowledge.
+SOURCE_MAX_CHARS = int(os.getenv("ACADEMIC_SOURCE_MAX_CHARS", "36000"))
+_TRUNCATED_NOTE = "\n[Fuente recortada por longitud; lo que no aparece aquí no lo conoces.]"
+
+
+def cap_source(source: str, limit: int | None = None) -> str:
+    """Trims source text to the per-turn budget at a paragraph boundary."""
+    limit = SOURCE_MAX_CHARS if limit is None else limit
+    if limit <= 0 or len(source) <= limit:
+        return source
+    cut = source[:limit]
+    boundary = cut.rfind("\n")
+    if boundary > limit // 2:
+        cut = cut[:boundary]
+    return cut.rstrip() + _TRUNCATED_NOTE
+
+
 def academic_prompt(academic: dict, source: str) -> str:
     """Instrucciones de tutoría separadas de presentación pública del evento."""
+    source = cap_source(source)
     page = _page(academic)
     if page:
         title = " ".join(page["title"].split())

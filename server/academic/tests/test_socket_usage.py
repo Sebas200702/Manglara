@@ -35,7 +35,7 @@ class FakeLive:
     async def connect(self, **kwargs):
         pass
 
-    async def send_text_turn(self, text):
+    async def send_text(self, text):
         await self.queue.put("text")
 
     async def send_audio_pcm16_16k(self, pcm):

@@ -67,6 +67,8 @@ export class ReadAloudController {
   pause() {
     if (this.status !== 'reading' && this.status !== 'asking') return
     this.status = 'paused'
+    // Audible playback stops now; the abandoned paragraph is re-sent on resume.
+    if (this.turn === 'read') this.abandon()
     this.publish('paused')
   }
 

@@ -53,16 +53,29 @@ test('does not advance while the avatar is still speaking', () => {
   expect(SETTLE_MS).toBeGreaterThan(0)
 })
 
-test('pause holds after the current paragraph and resume continues with the next', () => {
+test('pause flushes the audible paragraph at once and resume re-sends the same paragraph', () => {
   const { reader, log, finish } = make()
   reader.load(paragraphs, 0)
   reader.pause()
+  expect(log.silence.at(-1)).toBe(true)
   expect(last(log)).toEqual(['paused', 10, 0, 3])
+  expect(reader.snapshot.status).toBe('paused')
   finish()
   expect(log.spoken.length).toBe(1)
-  expect(last(log)).toEqual(['paused', 20, 1, 3])
+  expect(last(log)).toEqual(['paused', 10, 0, 3])
   reader.resume()
-  expect(log.spoken.map((s) => s.text)).toEqual(['Párrafo 1.', 'Párrafo 2.'])
+  expect(log.spoken.map((s) => s.text)).toEqual(['Párrafo 1.', 'Párrafo 1.'])
+  expect(last(log)).toEqual(['reading', 10, 0, 3])
+})
+
+test('resume before the abandoned paragraph finished re-sends it once that turn ends', () => {
+  const { reader, log, finish } = make()
+  reader.load(paragraphs, 1)
+  reader.pause()
+  reader.resume()
+  expect(log.spoken.length).toBe(1)
+  finish()
+  expect(log.spoken.map((s) => s.text)).toEqual(['Párrafo 2.', 'Párrafo 2.'])
 })
 
 test('prev and next move the paragraph and silence the one in flight', () => {

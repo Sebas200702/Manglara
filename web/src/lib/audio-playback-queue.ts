@@ -27,6 +27,7 @@ export class AudioPlaybackQueue {
   private nextStartTime = 0;
   private activeSources = new Set<AudioBufferSourceNode>();
   private _isPlaying = false;
+  private onSpeaking: ((speaking: boolean) => void) | undefined;
 
   constructor(private ctx: AudioContext) {}
 
@@ -53,6 +54,7 @@ export class AudioPlaybackQueue {
     }
     const startsIn = this.nextStartTime - now;
 
+    this.onSpeaking = onSpeakingChange ?? this.onSpeaking;
     const wasPlaying = this._isPlaying;
     this._isPlaying = true;
     if (!wasPlaying) onSpeakingChange?.(true);
@@ -71,8 +73,12 @@ export class AudioPlaybackQueue {
     return startsIn;
   }
 
+  /** Flushes everything scheduled; reports speaking=false right away if audio was queued or playing. */
   stop(): void {
+    const wasPlaying = this._isPlaying;
     for (const source of this.activeSources) {
+      // A flushed source's late `ended` event must not touch the state of a later playback.
+      source.onended = null;
       try {
         source.stop();
       } catch {
@@ -82,5 +88,6 @@ export class AudioPlaybackQueue {
     this.activeSources.clear();
     this.nextStartTime = 0;
     this._isPlaying = false;
+    if (wasPlaying) this.onSpeaking?.(false);
   }
 }

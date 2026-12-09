@@ -51,3 +51,43 @@ describe("AudioPlaybackQueue jitter buffer", () => {
     expect(starts).toHaveLength(0);
   });
 });
+
+describe("AudioPlaybackQueue stop", () => {
+  test("flushes scheduled sources and reports speaking=false immediately", () => {
+    const stopped: boolean[] = [];
+    const ctx = {
+      currentTime: 0,
+      createBuffer: (_c: number, length: number, rate: number) => ({ duration: length / rate, getChannelData: () => new Float32Array(length) }),
+      createBufferSource: () => ({ connect() {}, start() {}, stop: () => stopped.push(true), onended: (() => {}) as (() => void) | null, buffer: null }),
+      destination: {},
+    } as unknown as AudioContext;
+    const queue = new AudioPlaybackQueue(ctx);
+    const speaking: boolean[] = [];
+    queue.enqueue(pcm(2400), (s) => speaking.push(s));
+    queue.enqueue(pcm(2400), (s) => speaking.push(s));
+    queue.stop();
+    expect(stopped.length).toBe(2);
+    expect(queue.isPlaying).toBe(false);
+    expect(speaking).toEqual([true, false]);
+    queue.stop();
+    expect(speaking).toEqual([true, false]);
+  });
+
+  test("a flushed source's late ended event does not disturb later playback", () => {
+    const sources: { onended: (() => void) | null }[] = [];
+    const ctx = {
+      currentTime: 0,
+      createBuffer: (_c: number, length: number, rate: number) => ({ duration: length / rate, getChannelData: () => new Float32Array(length) }),
+      createBufferSource: () => { const s = { connect() {}, start() {}, stop() {}, onended: null as (() => void) | null, buffer: null }; sources.push(s); return s; },
+      destination: {},
+    } as unknown as AudioContext;
+    const queue = new AudioPlaybackQueue(ctx);
+    const speaking: boolean[] = [];
+    queue.enqueue(pcm(2400), (s) => speaking.push(s));
+    queue.stop();
+    queue.enqueue(pcm(2400), (s) => speaking.push(s));
+    expect(sources[0].onended).toBeNull();
+    expect(queue.isPlaying).toBe(true);
+    expect(speaking).toEqual([true, false, true]);
+  });
+});

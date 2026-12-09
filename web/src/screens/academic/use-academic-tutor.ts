@@ -387,7 +387,7 @@ export const useAcademicTutor = () => {
   const setReadPace = (pace: ReadPace) => reader.current?.setPace(pace)
   const readActive = reading.status === 'reading' || reading.status === 'asking'
   const readPlayer = reading.status === 'reading' || reading.status === 'asking' || reading.status === 'paused'
-  const status: AcademicStatus = connecting ? 'connecting' : callActive ? 'call' : readActive ? 'reading' : speaking ? 'speaking' : responding ? 'responding' : 'ready'
+  const status: AcademicStatus = connecting ? 'connecting' : callActive ? 'call' : readActive ? 'reading' : reading.status === 'paused' && !speaking ? 'ready' : speaking ? 'speaking' : responding ? 'responding' : 'ready'
   useEffect(() => { frame.current?.status(status) }, [status, academic])
   const requestRead = () => frame.current?.readRequest()
   const close = () => { stop(); frame.current?.close() }

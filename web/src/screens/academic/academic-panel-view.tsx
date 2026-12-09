@@ -1,6 +1,7 @@
 import { ArrowUp, BookOpen, Lightbulb, Mic, Sparkles, Volume2 } from "lucide-react";
 import { useState } from "react";
 import { academicSuggestions, type SuggestionId } from "./academic-suggestions";
+import { AcademicReadPlayer } from "./academic-read-player";
 import { AcademicCallView } from "./academic-call-view";
 import type { AcademicTutor } from "./use-academic-tutor";
 
@@ -9,7 +10,7 @@ const ICONS = { read: Volume2, summary: Sparkles, example: Lightbulb } as const;
 /** Conversación plana del panel acoplado: sin cabecera propia, la del aula manda. */
 export const AcademicPanelView = ({ tutor }: { tutor: AcademicTutor }) => {
   const [draft, setDraft] = useState("");
-  const busy = tutor.connecting || tutor.responding || tutor.speaking;
+  const busy = tutor.connecting || tutor.responding || (tutor.speaking && !tutor.readActive);
   const canType = Boolean(tutor.academic) && !busy;
   const choose = (id: SuggestionId, label: string) => {
     if (id === "read") tutor.requestRead();
@@ -54,6 +55,7 @@ export const AcademicPanelView = ({ tutor }: { tutor: AcademicTutor }) => {
           </div>
         ))}
       </div>
+      {tutor.readPlayer && <AcademicReadPlayer tutor={tutor} />}
       <div className="academic-composer-area">
         <form
           className="academic-composer"

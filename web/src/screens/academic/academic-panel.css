@@ -73,3 +73,16 @@
 .academic-call-end { background: #14293f; color: #fff; }
 .academic-call-link, .academic-call-bar button { min-height: 44px; padding: 0 12px; background: transparent; color: #1d436f; font-size: 14px; font-weight: 600; text-decoration: underline; }
 .academic-call-bar { display: flex; justify-content: space-between; padding: 4px 8px 0; border-bottom: 1px solid #e5e9dd; }
+/* Lectura en voz alta */
+.academic-player { margin: 0 16px 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; border: 1px solid #e5e9dd; border-radius: 18px; background: #fff; flex-shrink: 0; }
+.academic-player-top b { display: block; font-size: 15px; color: #14293f; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.academic-player-top small { font-size: 13px; color: #545a4d; }
+.academic-player-bar { height: 6px; border-radius: 3px; background: #e5e9dd; overflow: hidden; }
+.academic-player-bar i { display: block; height: 100%; background: #667d16; }
+.academic-player-controls { display: flex; align-items: center; justify-content: center; gap: 20px; }
+.academic-player-btn { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: transparent; color: #14293f; }
+.academic-player-play { width: 52px; height: 52px; background: #ffab4d; }
+.academic-player-pace { display: flex; justify-content: center; gap: 6px; }
+.academic-player-pace button { min-height: 44px; padding: 0 14px; border: 1px solid #878d7f; border-radius: 999px; background: #fff; color: #14293f; font-size: 14px; font-weight: 700; }
+.academic-player-pace button[aria-pressed="true"] { background: #fff3e4; border-color: #ffab4d; }
+.academic-player-hint { margin: 0; text-align: center; font-size: 13px; color: #545a4d; }

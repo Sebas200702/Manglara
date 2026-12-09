@@ -461,6 +461,13 @@ export class VoiceClient {
     }
   }
 
+  /** Academia: reads one lesson fragment aloud verbatim (server validates it against the page source). */
+  sendRead(text: string, pace: "slow" | "normal" | "fast"): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify({ type: "read", text, pace }));
+    return true;
+  }
+
   async startMic({ camera = true }: { camera?: boolean } = {}): Promise<void> {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw new CallError(CALL_ERROR_MESSAGES.network);

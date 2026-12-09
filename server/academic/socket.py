@@ -13,7 +13,7 @@ from academic.gateway import COOKIE, gateway_call, valid_token
 from academic.context_types import AcademicContext
 from academic.view_context import require_view
 from academic.output_gate import OutputGate, PolicyStop
-from academic.read_aloud import READ_ERROR, ReadRejected, normalize, read_instruction
+from academic.read_aloud import READ_ERROR, ReadRejected, read_instruction, send_read_turn, source_for_reads
 from academic.reviewer import AcademicReviewer
 from gemini_client import GeminiLiveClient
 
@@ -43,7 +43,7 @@ async def voice(ws: WebSocket):
         require_view(academic, ws.query_params.get("view"))
         stage = "SOURCE_UNAVAILABLE"
         source = lesson_source(academic)
-        normalized_source = normalize(source)
+        normalized_source = source_for_reads(source)  # fuente completa, no la del prompt
         reads = {"pending": 0}
         stage = "CALL_UNAVAILABLE"
         lease = await gateway_call("/internal/call/claim", {"token": token})
@@ -132,7 +132,7 @@ async def voice(ws: WebSocket):
                     if gate:
                         gate.begin_text(instruction)
                     reads["pending"] += 1
-                    await gemini.send_text(instruction)
+                    await send_read_turn(gemini, instruction)
                 elif kind == "audio" and isinstance(data, str):
                     pcm = base64.b64decode(data, validate=True)
                     if len(pcm) > 32000:

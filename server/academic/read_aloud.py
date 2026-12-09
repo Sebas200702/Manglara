@@ -31,3 +31,13 @@ def read_instruction(text: object, pace: object, normalized_source: str) -> str:
         "y no omitas nada.\n"
         f"FRAGMENTO:\n{fragment}"
     )
+
+
+def source_for_reads(full_source: str) -> str:
+    """Normaliza la fuente COMPLETA de la sesión (lesson_source), nunca el texto acotado del prompt."""
+    return normalize(full_source)
+
+
+async def send_read_turn(gemini, instruction: str) -> None:
+    """Único punto que depende del método de turno de texto del cliente Live."""
+    await gemini.send_text(instruction)

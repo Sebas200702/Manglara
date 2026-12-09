@@ -22,13 +22,13 @@ def run_session(messages):
     """Envía mensajes y devuelve (respuestas del socket, liberación, turnos enviados al modelo)."""
     live = FakeLive()
     turns = []
-    original = live.send_text_turn
+    original = live.send_text
 
     async def record(text):
         turns.append(text)
         await original(text)
 
-    live.send_text_turn = record
+    live.send_text = record
 
     async def gateway(path, payload):
         return CONTEXT if path == "/internal/session" else {"id": "dummy-lease"}

@@ -5,6 +5,10 @@ import type { AcademicContext, AcademicMessage } from './academic-types'
 import { getAcademicContext } from './academic-service'
 import { connectAcademicFrame } from './academic-embed'
 import { academicError } from './academic-error'
+import type { AcademicStatus, ReadAction, ReadParagraph } from './academic-embed-types'
+import { ReadAloudController, type ReadPace, type ReadSnapshot } from './read-aloud-controller'
+
+const IDLE_READING: ReadSnapshot = { status: 'idle', index: 0, total: 0, id: null, pace: 'normal' }
 
 /** Gestiona tutor incrustado y libera captura/conexiones al salir de actividad. */
 export const useAcademicTutor = () => {
@@ -32,6 +36,28 @@ export const useAcademicTutor = () => {
   const [showTranscript, setShowTranscript] = useState(false)
   const [caption, setCaption] = useState('')
   const freshTurn = useRef(true)
+  const silenced = useRef(false)
+  const sessionReady = useRef(false)
+  const pendingRead = useRef<{ paragraphs: ReadParagraph[]; start: number } | null>(null)
+  const queuedText = useRef<string | null>(null)
+  const startRef = useRef<(voice: boolean) => Promise<void>>(async () => {})
+  const [reading, setReading] = useState<ReadSnapshot>(IDLE_READING)
+  const reader = useRef<ReadAloudController | null>(null)
+  if (!reader.current) {
+    reader.current = new ReadAloudController({
+      speak: (text, pace) => client.current?.sendRead(text, pace) ?? false,
+      progress: (state, id, index, total) => frame.current?.readProgress(state, id, index, total),
+      silence: (on) => { silenced.current = on; if (on) avatar.current?.interrupt() },
+      sendQuestion: () => {
+        const text = queuedText.current
+        queuedText.current = null
+        if (text) { prepareResponseRef.current(); client.current?.sendText(text) }
+      },
+      changed: setReading,
+      after: (ms, run) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer) },
+    })
+  }
+  const prepareResponseRef = useRef<() => void>(() => {})
   const pendingQuestion = useRef<string | null>(null)
   const [connecting, setConnecting] = useState(false)
   const [responding, setResponding] = useState(false)
@@ -50,6 +76,10 @@ export const useAcademicTutor = () => {
     clearTimeout(connectionTimer.current)
     clearTimeout(responseTimer.current)
     pendingQuestion.current = null
+    pendingRead.current = null
+    queuedText.current = null
+    sessionReady.current = false
+    reader.current?.reset()
     client.current?.disconnect()
     client.current = null
     avatar.current?.stopStream()
@@ -64,7 +94,20 @@ export const useAcademicTutor = () => {
 
   useEffect(() => {
     if (!academic) return
-    const embedded = connectAcademicFrame(academic.parentOrigin, stop, () => setPanelLayout(true), { setReadable })
+    const embedded = connectAcademicFrame(academic.parentOrigin, stop, () => setPanelLayout(true), {
+      setReadable,
+      read: (paragraphs, start) => {
+        if (sessionReady.current) reader.current?.load(paragraphs, start)
+        else { pendingRead.current = { paragraphs, start }; void startRef.current(false) }
+      },
+      readControl: (action: ReadAction) => {
+        const current = reader.current
+        if (action === 'pause') current?.pause()
+        else if (action === 'resume') current?.resume()
+        else if (action === 'stop') current?.stop()
+        else current?.step(action === 'next' ? 1 : -1)
+      },
+    })
     frame.current = embedded
     return () => { embedded.dispose(); frame.current = null }
   }, [academic, stop])
@@ -88,6 +131,7 @@ export const useAcademicTutor = () => {
       onSpeakingChange: (speaking) => {
         speakingNow.current = speaking
         setSpeaking(speaking)
+        reader.current?.speaking(speaking)
         client.current?.setInputSuppressed(speaking || awaiting.current)
       },
     })
@@ -135,26 +179,35 @@ export const useAcademicTutor = () => {
       onSessionReady: () => {
         clearTimeout(connectionTimer.current)
         if (!active.current) return
+        sessionReady.current = true
         setConnected(true)
         setConnecting(false)
         const queued = pendingQuestion.current
         pendingQuestion.current = null
         if (queued) setTimeout(() => sendRef.current(queued), 0)
+        const read = pendingRead.current
+        pendingRead.current = null
+        if (read) setTimeout(() => reader.current?.load(read.paragraphs, read.start), 0)
       },
       onTranscript: (role, text) => {
+        if (role === 'user') reader.current?.voiceQuestion()
+        else reader.current?.modelActivity()
+        // La voz de una lectura no se vuelca al hilo: es el texto de la lección.
+        if (role === 'model' && reader.current?.readTurn) { if (!silenced.current) avatar.current?.feedTranscript(text); return }
         setMessages((items) => {
           const last = items.at(-1)
           if (last?.role === role) return [...items.slice(0, -1), { ...last, text: (last.text + text).slice(-20000) }]
           return [...items.slice(-99), { role, text }]
         })
         if (role === 'model') {
-          avatar.current?.feedTranscript(text)
+          if (!silenced.current) avatar.current?.feedTranscript(text)
           const fresh = freshTurn.current
           freshTurn.current = false
           setCaption((current) => ((fresh ? '' : current) + text).slice(-400))
         }
       },
       onTurnComplete: () => {
+        reader.current?.turnComplete()
         freshTurn.current = true
         avatar.current?.notifyEnd()
         clearTimeout(responseTimer.current)
@@ -163,14 +216,19 @@ export const useAcademicTutor = () => {
         setHasResponse(true)
       },
       onResponsePending: prepareResponse,
-      onSpeakingChange: (speaking) => { speakingNow.current = speaking; setSpeaking(speaking) },
+      onSpeakingChange: (speaking) => { speakingNow.current = speaking; setSpeaking(speaking); reader.current?.speaking(speaking) },
       onInterrupted: () => {
+        reader.current?.voiceQuestion()
         avatar.current?.interrupt()
         clearTimeout(responseTimer.current)
         awaiting.current = false
         setResponding(false)
       },
-      onError: (message) => { setError(academicError(message)); stop() },
+      onError: (message) => {
+        if (message === 'ACADEMIC_READ_INVALID') return reader.current?.rejected()
+        setError(academicError(message))
+        stop()
+      },
       onConnectionChange: (state) => {
         if (state === 'disconnected' && active.current) {
           setError('Conexión finalizada. Puedes volver a iniciar desde Moodle.'); stop()
@@ -182,7 +240,7 @@ export const useAcademicTutor = () => {
       // La salida de voz es común a ambos modos; solo entrada por voz pide micrófono.
       if (avatar.current?.isReady) {
         await avatar.current.startStream()
-        connection.setAudioChunkSink((pcm) => avatar.current?.feedAudio(pcm))
+        connection.setAudioChunkSink((pcm) => { if (!silenced.current) avatar.current?.feedAudio(pcm) })
       } else if (!voice) await connection.startPlayback()
       if (!active.current) { connection.disconnect(); avatar.current?.stopStream(); return }
       await connection.connect()
@@ -201,12 +259,19 @@ export const useAcademicTutor = () => {
 
   const send = (text: string) => {
     const trimmed = text.trim()
-    if (!trimmed || trimmed.length > 4000 || awaiting.current || speakingNow.current || !client.current?.sendText(trimmed)) return false
-    prepareResponse()
+    const current = reader.current
+    const duringRead = Boolean(current?.readTurn)
+    if (!trimmed || trimmed.length > 4000 || awaiting.current || queuedText.current || !client.current) return false
+    if (speakingNow.current && !duringRead) return false
     setMessages((items) => [...items.slice(-99), { role: 'user', text: trimmed }])
+    if (current && !current.beforeQuestion()) { queuedText.current = trimmed; return true }
+    if (!client.current.sendText(trimmed)) return false
+    prepareResponse()
     return true
   }
   const sendRef = useRef(send)
+  startRef.current = start
+  prepareResponseRef.current = prepareResponse
   sendRef.current = send
   /** Pregunta escrita: abre antes la sesión de texto si todavía no existe. */
   const ask = (text: string) => {
@@ -241,10 +306,22 @@ export const useAcademicTutor = () => {
     client.current?.setMicEnabled(muted)
     setMuted(!muted)
   }
+  const readControl = (action: ReadAction) => {
+    const current = reader.current
+    if (action === 'pause') current?.pause()
+    else if (action === 'resume') current?.resume()
+    else if (action === 'stop') current?.stop()
+    else current?.step(action === 'next' ? 1 : -1)
+  }
+  const setReadPace = (pace: ReadPace) => reader.current?.setPace(pace)
+  const readActive = reading.status === 'reading' || reading.status === 'asking'
+  const readPlayer = reading.status === 'reading' || reading.status === 'asking' || reading.status === 'paused'
+  const status: AcademicStatus = connecting ? 'connecting' : callActive ? 'call' : readActive ? 'reading' : speaking ? 'speaking' : responding ? 'responding' : 'ready'
+  useEffect(() => { frame.current?.status(status) }, [status, academic])
   const requestRead = () => frame.current?.readRequest()
   const close = () => { stop(); frame.current?.close() }
   const canStart = Boolean(academic && (avatarReady || avatarError) && !connected && !connecting)
-  return { container, conversation, academic, error, avatarError, avatarReady, canStart, panelLayout, connected, speaking, connecting, responding, hasResponse, messages, readable, callActive, muted, caption, showTranscript, setShowTranscript, startCall, endCall, toggleMute, start, close, stop, send, ask, requestRead }
+  return { container, conversation, academic, error, avatarError, avatarReady, canStart, panelLayout, connected, speaking, connecting, responding, hasResponse, messages, readable, callActive, muted, caption, showTranscript, setShowTranscript, startCall, endCall, toggleMute, start, close, stop, send, ask, requestRead, reading, readActive, readPlayer, readControl, setReadPace, status }
 }
 
 export type AcademicTutor = ReturnType<typeof useAcademicTutor>

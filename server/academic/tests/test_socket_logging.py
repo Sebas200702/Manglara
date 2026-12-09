@@ -37,6 +37,9 @@ class SocketLoggingTest(unittest.TestCase):
             with self.assertLogs("academic.socket", level="ERROR") as logs:
                 with TestClient(app).websocket_connect("/academic/ws/voice?view=" + view_key(CONTEXT),
                         headers={"origin": ORIGIN, "cookie": COOKIE_HEADER}) as ws:
+                    # Live es perezoso: el fallo llega al empezar voz.
+                    self.assertEqual(ws.receive_json(), {"type": "session_ready"})
+                    ws.send_json({"type": "audio", "data": "AAE="})
                     event = ws.receive_json()
         self.assertEqual(event["type"], "error")
         self.assertIn("MODEL_UNAVAILABLE", event["message"])

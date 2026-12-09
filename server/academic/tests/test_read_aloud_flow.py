@@ -14,6 +14,7 @@ from academic_app import app
 from academic.output_gate import OutputGate, PolicyStop, READ_PCM_LIMIT, TURN_PCM_LIMIT
 from academic.view_context import view_key
 from test_access import CONTEXT, ORIGIN, COOKIE_HEADER
+from text_fakes import factory
 
 LONG = ("Palabra de la lección sobre el manglar. " * 38)[:1500].strip()
 SOURCE = "Intro corta.\n\n" + LONG
@@ -56,7 +57,7 @@ class FlowLive:
         pass
 
 
-def session(live, review=False, reviewer=None):
+def session(live, review=False, reviewer=None, text=None):
     async def gateway(path, payload):
         return CONTEXT if path == "/internal/session" else {"id": "dummy-lease"}
 
@@ -66,6 +67,7 @@ def session(live, review=False, reviewer=None):
     call = stack.enter_context(patch("academic.socket.gateway_call", side_effect=gateway))
     stack.enter_context(patch("academic.socket.lesson_source", return_value=SOURCE))
     stack.enter_context(patch("academic.socket.GeminiLiveClient", return_value=live))
+    stack.enter_context(patch("academic.socket.TextTutor", text or factory()))
     if reviewer:
         stack.enter_context(patch("academic.socket.AcademicReviewer", return_value=reviewer))
     ws = TestClient(app).websocket_connect("/academic/ws/voice?view=" + view_key(CONTEXT),
@@ -161,27 +163,28 @@ class SingleFlightTest(unittest.TestCase):
             until(ws, "error")
         usage = release_usage(call)
         self.assertEqual((usage["questions"], usage["answers"], usage["inputCharacters"]), (1, 1, len("Ahora sí")))
-        self.assertEqual(len(live.turns), 2)
+        self.assertEqual(len(live.turns), 1)  # solo la lectura entra a Live; la pregunta es de texto
 
     def test_read_during_outstanding_question_is_rejected_for_both_gate_modes(self):
         for review in (False, True):
             with self.subTest(review=review):
-                live = FlowLive(hold=lambda text: text == "Pregunta lenta")
+                live = FlowLive()
+                text = factory(hold=lambda question: question == "Pregunta lenta")
                 reviewer = type("R", (), {"review": AsyncMock(return_value=True), "close": AsyncMock()})()
-                stack, call, ws = session(live, review=review, reviewer=reviewer if review else None)
+                stack, call, ws = session(live, review=review, reviewer=reviewer if review else None, text=text)
                 with stack, ws as ws:
                     self.assertEqual(ws.receive_json(), {"type": "session_ready"})
                     ws.send_json({"type": "text", "data": "Pregunta lenta"})
                     ws.send_json(READ)
                     self.assertEqual(until(ws, "error", "turn_complete")[-1],
                                      {"type": "error", "message": "ACADEMIC_READ_INVALID"})
-                    live.release.set()
+                    text.holder["tutor"].release.set()
                     self.assertEqual(until(ws, "turn_complete", "error")[-1], {"type": "turn_complete"})
                     ws.send_json({"type": "end-of-test"})
                     until(ws, "error")
                 usage = release_usage(call)
                 self.assertEqual((usage["questions"], usage["answers"]), (1, 1))
-                self.assertEqual(live.turns, ["Pregunta lenta"])
+                self.assertEqual(live.turns, [])
 
 
 if __name__ == "__main__":

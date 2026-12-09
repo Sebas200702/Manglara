@@ -15,11 +15,16 @@ from academic.view_context import require_view
 from academic.output_gate import OutputGate, PolicyStop
 from academic.read_aloud import READ_ERROR, READ_SESSION_BUDGET, ReadRejected, read_instruction, send_read_turn, source_for_reads
 from academic.reviewer import AcademicReviewer
+from academic.text_answer import DEFAULT_TEXT_MODEL, TextTutor
 from gemini_client import GeminiLiveClient
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 TURN_BUSY_ERROR = "ACADEMIC_TURN_BUSY"
+TEXT_FAILED_ERROR = "ACADEMIC_TEXT_FAILED"
+TEXT_BLOCKED_ERROR = "ACADEMIC_TEXT_BLOCKED"
+TEXT_TURN_TIMEOUT = 90
+TEXT_ANSWER_LIMIT = 6000
 
 
 @router.websocket("/academic/ws/voice")
@@ -30,6 +35,8 @@ async def voice(ws: WebSocket):
         return
     lease = None
     gemini = None
+    text_tutor = None
+    text_tasks = []
     reviewer = None
     gate = None
     tasks = []
@@ -60,12 +67,13 @@ async def voice(ws: WebSocket):
                 academic["lessonCode"], source,
             )
             gate = OutputGate(reviewer.review, ws.send_json)
-        gemini = GeminiLiveClient(
-            api_key=os.environ["GEMINI_API_KEY"],
-            model=os.getenv("GEMINI_LIVE_MODEL"),
-            voice=os.getenv("GEMINI_VOICE_NAME"),
-        )
-        await asyncio.wait_for(gemini.connect(system_prompt=academic_prompt(academic, source)), timeout=20)
+        system_prompt = academic_prompt(academic, source)
+        # Las preguntas escritas se responden con un modelo de texto (sin audio ni Live).
+        text_tutor = TextTutor(os.environ["GEMINI_API_KEY"], os.getenv("GEMINI_TEXT_MODEL", DEFAULT_TEXT_MODEL), system_prompt)
+        # Live solo se conecta al empezar voz o lectura en voz alta.
+        live_ready = asyncio.Event()
+        live_lock = asyncio.Lock()
+        text_turn = {"busy": False}
 
         async def transcript(role, text):
             await ws.send_json({"type": "transcript", "role": role, "text": text})
@@ -99,10 +107,61 @@ async def voice(ws: WebSocket):
             reads["question"] = False
             await gate.interrupt()
 
-        gemini.transcript_callback = gate.transcript if gate else transcript
-        gemini.turn_complete_callback = counted_turn_complete
-        gemini.on_user_turn_complete = spoken_question
-        gemini.interrupt_callback = gated_interrupt if gate else interrupted
+        async def ensure_live():
+            nonlocal gemini, stage
+            async with live_lock:
+                if live_ready.is_set():
+                    return
+                stage = "MODEL_UNAVAILABLE"
+                gemini = GeminiLiveClient(
+                    api_key=os.environ["GEMINI_API_KEY"],
+                    model=os.getenv("GEMINI_LIVE_MODEL"),
+                    voice=os.getenv("GEMINI_VOICE_NAME"),
+                )
+                gemini.transcript_callback = gate.transcript if gate else transcript
+                gemini.turn_complete_callback = counted_turn_complete
+                gemini.on_user_turn_complete = spoken_question
+                gemini.interrupt_callback = gated_interrupt if gate else interrupted
+                await asyncio.wait_for(gemini.connect(system_prompt=system_prompt), timeout=20)
+                live_ready.set()
+
+        async def answer_text(question):
+            """Respuesta escrita en streaming. Un fallo avisa al alumno pero conserva la sesión."""
+            produced = ""
+            try:
+                async def run():
+                    nonlocal produced
+                    async for piece in text_tutor.stream(question):
+                        produced += piece
+                        if len(produced) > TEXT_ANSWER_LIMIT:
+                            raise ValueError("TURN_LIMIT")
+                        if not reviewer:  # sin revisión se emite a medida que llega
+                            await transcript("model", piece)
+
+                await asyncio.wait_for(run(), timeout=TEXT_TURN_TIMEOUT)
+                if not produced.strip():
+                    raise ValueError("EMPTY_ANSWER")
+                if reviewer:  # con revisión: respuesta completa revisada antes de enviarla
+                    previous = [{"question": q, "answer": a} for q, a in text_tutor.history[-3:]]
+                    approved = await asyncio.wait_for(reviewer.review(question, produced, previous, None), timeout=20)
+                    if approved is not True:
+                        await ws.send_json({"type": "error", "message": TEXT_BLOCKED_ERROR})
+                        return
+                    await transcript("model", produced)
+                text_tutor.remember(question, produced)
+                usage["answers"] += 1
+                await turn_complete()
+            except WebSocketDisconnect:
+                raise
+            except Exception as error:
+                logger.warning("Academic text answer failed: %s", type(error).__name__)
+                try:
+                    await ws.send_json({"type": "error", "message": TEXT_FAILED_ERROR})
+                except Exception:
+                    pass
+            finally:
+                text_turn["busy"] = False
+
         await ws.send_json({"type": "session_ready"})
         last_seen = time.monotonic()
 
@@ -124,26 +183,28 @@ async def voice(ws: WebSocket):
                 if kind == "ping":
                     continue
                 if kind == "text" and isinstance(data, str) and 0 < len(data) <= 4000:
-                    if reads["pending"]:
-                        # Una lectura en curso: no mezclar turnos ni cerrar la sesión.
+                    # Texto a texto: nunca entra al canal Live. Durante una llamada la respuesta
+                    # escrita llega igual y la llamada continúa (el audio no se toca).
+                    if reads["pending"] or reads["question"] or text_turn["busy"] or (gate and gate.busy):
+                        # Una lectura u otra pregunta en curso: no mezclar turnos ni cerrar la sesión.
                         await ws.send_json({"type": "error", "message": TURN_BUSY_ERROR})
                         continue
-                    if gate:
-                        gate.begin_text(data)
-                    reads["question"] = True
+                    text_turn["busy"] = True
                     usage["inputCharacters"] += len(data)
                     usage["questions"] += 1
-                    await gemini.send_text(data)
+                    text_tasks[:] = [t for t in text_tasks if not t.done()]
+                    text_tasks.append(asyncio.create_task(answer_text(data)))
                 elif kind == "read":
                     # Un turno de lectura o pregunta a la vez; error propio sin cerrar la conexión.
                     try:
-                        if (reads["pending"] or reads["question"] or (gate and gate.busy)
+                        if (reads["pending"] or reads["question"] or text_turn["busy"] or (gate and gate.busy)
                                 or reads["count"] >= READ_SESSION_BUDGET):
                             raise ReadRejected(READ_ERROR)
                         instruction = read_instruction(msg.get("text"), msg.get("pace"), normalized_source)
                     except ReadRejected:
                         await ws.send_json({"type": "error", "message": READ_ERROR})
                         continue
+                    await ensure_live()
                     if gate:
                         gate.begin_read(instruction)
                     reads["count"] += 1
@@ -154,6 +215,7 @@ async def voice(ws: WebSocket):
                     if len(pcm) > 32000:
                         raise ValueError("ACADEMIC_AUDIO_LIMIT")
                     usage["channel"] = "voice"
+                    await ensure_live()
                     # Voz pausada durante generación/revisión/reproducción: no mezclar turnos.
                     if not gate or gate.accepts_input:
                         usage["audioInputSeconds"] += len(pcm) / 32000
@@ -162,6 +224,7 @@ async def voice(ws: WebSocket):
                     raise ValueError("ACADEMIC_MESSAGE_INVALID")
 
         async def outgoing():
+            await live_ready.wait()
             async for chunk in gemini.receive_loop():
                 usage["audioOutputSeconds"] += len(chunk) / 48000
                 if gate:
@@ -199,9 +262,14 @@ async def voice(ws: WebSocket):
             except Exception:
                 pass
     finally:
-        for task in tasks:
+        for task in tasks + text_tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, *text_tasks, return_exceptions=True)
+        if text_tutor:
+            try:
+                await asyncio.wait_for(text_tutor.close(), timeout=3)
+            except Exception:
+                pass
         if gate:
             gate.close()
         if reviewer:

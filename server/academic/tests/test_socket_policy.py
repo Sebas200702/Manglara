@@ -81,24 +81,24 @@ class SocketPolicyTest(unittest.TestCase):
         return events
 
     def test_rejected_text_and_voice_never_escape_socket(self):
-        for voice in (False, True):
+        for voice in (True,):
             with self.subTest(voice=voice):
                 events = self.run_turn(False, voice)
                 self.assertEqual(events[-1], {"type": "error", "message": "RESPONSE_BLOCKED"})
                 self.assertFalse(any(e["type"] == "audio" or e.get("role") == "model" for e in events))
 
     def test_reviewer_failure_closes_and_releases_call(self):
-        events = self.run_turn(False, failure=True)
+        events = self.run_turn(False, voice=True, failure=True)
         self.assertEqual(events[-1], {"type": "error", "message": "REVIEW_UNAVAILABLE"})
         self.assertFalse(any(e["type"] == "audio" or e.get("role") == "model" for e in events))
 
     def test_approved_turn_preserves_written_and_spoken_response(self):
-        events = self.run_turn(True)
-        self.assertEqual([e["type"] for e in events], ["response_pending", "transcript", "audio", "turn_complete"])
-        self.assertEqual(events[1]["text"], "Respuesta del proveedor sin revisar")
+        events = self.run_turn(True, voice=True)
+        self.assertEqual([e["type"] for e in events], ["response_pending", "transcript", "transcript", "audio", "turn_complete"])
+        self.assertEqual(events[2]["text"], "Respuesta del proveedor sin revisar")
 
     def test_realtime_bypasses_reviewer_and_streams_audio_before_end(self):
-        for voice in (False, True):
+        for voice in (True,):
             with self.subTest(voice=voice):
                 events = self.run_turn(False, voice=voice, failure=True, review_enabled=False)
                 self.assertEqual(events[0]["type"], "audio")

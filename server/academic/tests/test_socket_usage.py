@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from academic_app import app
 from academic.view_context import view_key
 from test_access import CONTEXT, ORIGIN, COOKIE_HEADER
+from text_fakes import factory
 
 QUESTION = "Pregunta privada del estudiante sobre la lección"
 SPOKEN = "Transcripción privada de la voz del estudiante"
@@ -70,6 +71,7 @@ def run_session(messages):
         call = stack.enter_context(patch("academic.socket.gateway_call", side_effect=gateway))
         stack.enter_context(patch("academic.socket.lesson_source", return_value="Fuente aprobada de prueba"))
         stack.enter_context(patch("academic.socket.GeminiLiveClient", return_value=live))
+        stack.enter_context(patch("academic.socket.TextTutor", factory()))
         with TestClient(app).websocket_connect("/academic/ws/voice?view=" + view_key(CONTEXT),
                 headers={"origin": ORIGIN, "cookie": COOKIE_HEADER}) as ws:
             assert ws.receive_json() == {"type": "session_ready"}
@@ -130,7 +132,7 @@ class SocketUsageTest(unittest.TestCase):
         usage = run_session([TEXT, AUDIO])["usage"]
         self.assertEqual(usage["inputCharacters"], len(QUESTION))
         self.assertAlmostEqual(usage["audioInputSeconds"], len(PCM) / 32000)
-        self.assertAlmostEqual(usage["audioOutputSeconds"], 2 * len(OUTPUT) / 48000)
+        self.assertAlmostEqual(usage["audioOutputSeconds"], len(OUTPUT) / 48000)  # solo la voz genera audio
         self.assertGreaterEqual(usage["durationSeconds"], 0)
 
 

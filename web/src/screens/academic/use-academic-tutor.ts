@@ -22,6 +22,9 @@ export const useAcademicTutor = () => {
   const active = useRef(false)
   const awaiting = useRef(false)
   const speakingNow = useRef(false)
+  const audioOutput = useRef(false)
+  // Pregunta escrita en curso: su respuesta es solo texto (sin avatar ni audio).
+  const textTurn = useRef(false)
   const frame = useRef<ReturnType<typeof connectAcademicFrame> | null>(null)
   const [academic, setAcademic] = useState<AcademicContext | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -52,7 +55,7 @@ export const useAcademicTutor = () => {
       sendQuestion: () => {
         const text = queuedText.current
         queuedText.current = null
-        if (text) { prepareResponseRef.current(); inFlightText.current = { text, retries: 0 }; client.current?.sendText(text) }
+        if (text) { textTurn.current = true; prepareResponseRef.current(); inFlightText.current = { text, retries: 0 }; client.current?.sendText(text) }
       },
       changed: setReading,
       unreadable: () => setMessages((items) => [...items.slice(-99), { role: 'model', text: 'No pude leer esta página en voz alta.' }]),
@@ -60,6 +63,7 @@ export const useAcademicTutor = () => {
     })
   }
   const prepareResponseRef = useRef<() => void>(() => {})
+  const ensureAudioRef = useRef<() => Promise<void>>(async () => {})
   const pendingQuestion = useRef<string | null>(null)
   const [connecting, setConnecting] = useState(false)
   const [responding, setResponding] = useState(false)
@@ -74,6 +78,8 @@ export const useAcademicTutor = () => {
     active.current = false
     awaiting.current = false
     speakingNow.current = false
+    audioOutput.current = false
+    textTurn.current = false
     clearInterval(heartbeat.current)
     clearTimeout(connectionTimer.current)
     clearTimeout(responseTimer.current)
@@ -99,7 +105,7 @@ export const useAcademicTutor = () => {
     const embedded = connectAcademicFrame(academic.parentOrigin, stop, () => setPanelLayout(true), {
       setReadable,
       read: (paragraphs, start) => {
-        if (sessionReady.current) reader.current?.load(paragraphs, start)
+        if (sessionReady.current) void ensureAudioRef.current().then(() => reader.current?.load(paragraphs, start))
         else { pendingRead.current = { paragraphs, start }; void startRef.current(false) }
       },
       readControl: (action: ReadAction) => {
@@ -167,6 +173,17 @@ export const useAcademicTutor = () => {
     }, 90000)
   }
 
+  /** Activa la reproducción (y el avatar) solo cuando hay voz: llamada o lectura en voz alta. */
+  const ensureAudio = async (connection: VoiceClient | null = client.current) => {
+    if (!connection || audioOutput.current) return
+    audioOutput.current = true
+    if (avatar.current?.isReady) {
+      await avatar.current.startStream()
+      connection.setAudioChunkSink((pcm) => { if (!silenced.current) avatar.current?.feedAudio(pcm) })
+    } else await connection.startPlayback()
+  }
+  ensureAudioRef.current = () => ensureAudio().catch(() => { audioOutput.current = false })
+
   const start = async (voice: boolean) => {
     if (!academic || active.current) return
     active.current = true
@@ -189,19 +206,21 @@ export const useAcademicTutor = () => {
         if (queued) setTimeout(() => sendRef.current(queued), 0)
         const read = pendingRead.current
         pendingRead.current = null
-        if (read) setTimeout(() => reader.current?.load(read.paragraphs, read.start), 0)
+        if (read) void ensureAudioRef.current().then(() => reader.current?.load(read.paragraphs, read.start))
       },
       onTranscript: (role, text) => {
         if (role === 'user') reader.current?.voiceQuestion()
         else reader.current?.modelActivity()
+        // Respuesta escrita: solo texto en el hilo, sin avatar ni subtítulo de voz.
+        const typed = role === 'model' && textTurn.current
         // La voz de una lectura no se vuelca al hilo: es el texto de la lección.
-        if (role === 'model' && reader.current?.readTurn) { if (!silenced.current) avatar.current?.feedTranscript(text); return }
+        if (role === 'model' && !typed && reader.current?.readTurn) { if (!silenced.current) avatar.current?.feedTranscript(text); return }
         setMessages((items) => {
           const last = items.at(-1)
           if (last?.role === role) return [...items.slice(0, -1), { ...last, text: (last.text + text).slice(-20000) }]
           return [...items.slice(-99), { role, text }]
         })
-        if (role === 'model') {
+        if (role === 'model' && !typed) {
           if (!silenced.current) avatar.current?.feedTranscript(text)
           const fresh = freshTurn.current
           freshTurn.current = false
@@ -211,7 +230,8 @@ export const useAcademicTutor = () => {
       onTurnComplete: () => {
         reader.current?.turnComplete()
         freshTurn.current = true
-        avatar.current?.notifyEnd()
+        if (!textTurn.current) avatar.current?.notifyEnd()
+        textTurn.current = false
         clearTimeout(responseTimer.current)
         awaiting.current = false
         setResponding(false)
@@ -229,6 +249,17 @@ export const useAcademicTutor = () => {
       onError: (message) => {
         const action = academicErrorAction(message)
         if (action === 'read-rejected') return reader.current?.rejected()
+        if (action === 'text-failed') {
+          // La respuesta escrita falló: se avisa en el hilo y la sesión sigue abierta.
+          clearTimeout(responseTimer.current)
+          awaiting.current = false
+          textTurn.current = false
+          setResponding(false)
+          reader.current?.modelActivity()
+          reader.current?.turnComplete()
+          setMessages((items) => [...items.slice(-99), { role: 'model', text: academicError(message) }])
+          return
+        }
         if (action === 'turn-busy') {
           // Una lectura aún ocupa el turno: la sesión sigue y la pregunta se reintenta en breve.
           const pending = inFlightText.current
@@ -249,11 +280,8 @@ export const useAcademicTutor = () => {
     }, `${origin}/academic/ws/voice?view=${academic.viewKey}`)
     client.current = connection
     try {
-      // La salida de voz es común a ambos modos; solo entrada por voz pide micrófono.
-      if (avatar.current?.isReady) {
-        await avatar.current.startStream()
-        connection.setAudioChunkSink((pcm) => { if (!silenced.current) avatar.current?.feedAudio(pcm) })
-      } else if (!voice) await connection.startPlayback()
+      // Sesión de texto: sin audio ni micrófono. La salida de voz se activa al empezar llamada o lectura.
+      if (voice) await ensureAudio(connection)
       if (!active.current) { connection.disconnect(); avatar.current?.stopStream(); return }
       await connection.connect()
       if (!active.current) { connection.disconnect(); return }
@@ -278,7 +306,8 @@ export const useAcademicTutor = () => {
     setMessages((items) => [...items.slice(-99), { role: 'user', text: trimmed }])
     if (current && !current.beforeQuestion()) { queuedText.current = trimmed; return true }
     inFlightText.current = { text: trimmed, retries: 0 }
-    if (!client.current.sendText(trimmed)) return false
+    textTurn.current = true
+    if (!client.current.sendText(trimmed)) { textTurn.current = false; return false }
     prepareResponse()
     return true
   }
@@ -301,6 +330,7 @@ export const useAcademicTutor = () => {
     if (callActive) return
     if (!connected || !client.current) return start(true)
     try {
+      await ensureAudio()
       await client.current.startMic({ camera: false })
       setCaption('')
       setCallActive(true)

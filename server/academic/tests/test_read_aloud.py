@@ -13,6 +13,7 @@ from academic.read_aloud import ReadRejected, read_instruction, normalize
 from academic.view_context import view_key
 from test_access import CONTEXT, ORIGIN, COOKIE_HEADER
 from test_socket_usage import FakeLive
+from text_fakes import factory
 
 SOURCE = "Primer párrafo de la lección.\n\n  Segundo   párrafo con   espacios."
 PARAGRAPH = "Segundo párrafo con espacios."
@@ -40,6 +41,7 @@ def run_session(messages):
         call = stack.enter_context(patch("academic.socket.gateway_call", side_effect=gateway))
         stack.enter_context(patch("academic.socket.lesson_source", return_value=SOURCE))
         stack.enter_context(patch("academic.socket.GeminiLiveClient", return_value=live))
+        stack.enter_context(patch("academic.socket.TextTutor", factory()))
         with TestClient(app).websocket_connect("/academic/ws/voice?view=" + view_key(CONTEXT),
                 headers={"origin": ORIGIN, "cookie": COOKIE_HEADER}) as ws:
             assert ws.receive_json() == {"type": "session_ready"}
@@ -132,7 +134,7 @@ class ReadSocketTest(unittest.TestCase):
                                          {"type": "text", "data": "¿Y ahora?"}])
         errors = [r for r in replies if r["type"] == "error"]
         self.assertEqual([e["message"] for e in errors], ["ACADEMIC_READ_INVALID"] * 3)
-        self.assertEqual(turns, ["¿Y ahora?"])
+        self.assertEqual(turns, [])  # la pregunta escrita se responde por texto, no por Live
         self.assertEqual(replies[-1], {"type": "turn_complete"})
 
     def test_read_turns_do_not_count_questions_or_answers_but_keep_audio(self):
@@ -153,7 +155,7 @@ class ReadSocketTest(unittest.TestCase):
                                              {"type": "text", "data": "Hola"}])
         errors = [r["message"] for r in replies if r["type"] == "error"]
         self.assertEqual(errors, ["ACADEMIC_READ_INVALID"])
-        self.assertEqual(len(turns), 3)
+        self.assertEqual(len(turns), 2)  # solo las lecturas aceptadas entran a Live
         self.assertEqual(replies[-1], {"type": "turn_complete"})
 
 

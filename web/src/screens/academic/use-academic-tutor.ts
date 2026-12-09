@@ -4,7 +4,7 @@ import { VoiceClient } from '../../lib/voice-client'
 import type { AcademicContext, AcademicMessage } from './academic-types'
 import { getAcademicContext } from './academic-service'
 import { connectAcademicFrame } from './academic-embed'
-import { academicError } from './academic-error'
+import { academicError, academicErrorAction, TURN_BUSY_MAX_RETRIES, TURN_BUSY_RETRY_MS } from './academic-error'
 import type { AcademicStatus, ReadAction, ReadParagraph } from './academic-embed-types'
 import { ReadAloudController, type ReadPace, type ReadSnapshot } from './read-aloud-controller'
 
@@ -40,6 +40,7 @@ export const useAcademicTutor = () => {
   const sessionReady = useRef(false)
   const pendingRead = useRef<{ paragraphs: ReadParagraph[]; start: number } | null>(null)
   const queuedText = useRef<string | null>(null)
+  const inFlightText = useRef<{ text: string; retries: number } | null>(null)
   const startRef = useRef<(voice: boolean) => Promise<void>>(async () => {})
   const [reading, setReading] = useState<ReadSnapshot>(IDLE_READING)
   const reader = useRef<ReadAloudController | null>(null)
@@ -51,7 +52,7 @@ export const useAcademicTutor = () => {
       sendQuestion: () => {
         const text = queuedText.current
         queuedText.current = null
-        if (text) { prepareResponseRef.current(); client.current?.sendText(text) }
+        if (text) { prepareResponseRef.current(); inFlightText.current = { text, retries: 0 }; client.current?.sendText(text) }
       },
       changed: setReading,
       after: (ms, run) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer) },
@@ -225,7 +226,17 @@ export const useAcademicTutor = () => {
         setResponding(false)
       },
       onError: (message) => {
-        if (message === 'ACADEMIC_READ_INVALID') return reader.current?.rejected()
+        const action = academicErrorAction(message)
+        if (action === 'read-rejected') return reader.current?.rejected()
+        if (action === 'turn-busy') {
+          // Una lectura aún ocupa el turno: la sesión sigue y la pregunta se reintenta en breve.
+          const pending = inFlightText.current
+          if (pending && pending.retries < TURN_BUSY_MAX_RETRIES) {
+            pending.retries += 1
+            setTimeout(() => { if (active.current) client.current?.sendText(pending.text) }, TURN_BUSY_RETRY_MS)
+          }
+          return
+        }
         setError(academicError(message))
         stop()
       },
@@ -265,6 +276,7 @@ export const useAcademicTutor = () => {
     if (speakingNow.current && !duringRead) return false
     setMessages((items) => [...items.slice(-99), { role: 'user', text: trimmed }])
     if (current && !current.beforeQuestion()) { queuedText.current = trimmed; return true }
+    inFlightText.current = { text: trimmed, retries: 0 }
     if (!client.current.sendText(trimmed)) return false
     prepareResponse()
     return true

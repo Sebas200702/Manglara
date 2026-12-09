@@ -14,3 +14,13 @@ export const academicError = (code: string): string => {
       return 'Tutoría no disponible. Puedes seguir la actividad en Moodle.'
   }
 }
+
+export const TURN_BUSY_RETRY_MS = 1500
+export const TURN_BUSY_MAX_RETRIES = 5
+
+/** Códigos no fatales: la sesión sigue abierta; cualquier otro error la termina. */
+export const academicErrorAction = (code: string): 'read-rejected' | 'turn-busy' | 'fatal' => {
+  if (code === 'ACADEMIC_READ_INVALID') return 'read-rejected'
+  if (code === 'ACADEMIC_TURN_BUSY') return 'turn-busy'
+  return 'fatal'
+}

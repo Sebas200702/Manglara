@@ -6,7 +6,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-import config
 import gemini_client
 from academic import curriculum
 
@@ -39,6 +38,19 @@ class SourceCapTest(unittest.TestCase):
 
 
 class LiveConfigTest(unittest.TestCase):
+    def test_gemini_client_imports_without_server_config(self):
+        """The academic image ships gemini_client.py + prompt.py, not config.py."""
+        import subprocess
+        code = ("import sys, importlib.abc\n"
+                "class Block(importlib.abc.MetaPathFinder):\n"
+                "    def find_spec(self, name, path, target=None):\n"
+                "        if name == 'config': raise ImportError('config.py is not in the academic image')\n"
+                "sys.meta_path.insert(0, Block())\n"
+                "import gemini_client; gemini_client.GeminiLiveClient(api_key='k')\n")
+        server = str(Path(__file__).resolve().parents[2])
+        subprocess.run([sys.executable, '-c', code], cwd=server, check=True,
+                       env={'PATH': '', 'PYTHONPATH': server, 'HOME': '/nonexistent'})
+
     def test_tutor_session_uses_shared_sliding_window(self):
         sent = {}
 
@@ -55,14 +67,13 @@ class LiveConfigTest(unittest.TestCase):
         client.client = type('C', (), {'aio': type('A', (), {'live': Live()})()})()
         asyncio.run(client.connect(system_prompt='tutor prompt'))
         window = sent['config']['context_window_compression']
-        self.assertEqual(window['trigger_tokens'], config.LIVE_COMPRESSION_TRIGGER_TOKENS)
-        self.assertEqual(window['sliding_window']['target_tokens'], config.LIVE_COMPRESSION_TARGET_TOKENS)
+        self.assertEqual(window['trigger_tokens'], gemini_client.LIVE_COMPRESSION_TRIGGER_TOKENS)
+        self.assertEqual(window['sliding_window']['target_tokens'], gemini_client.LIVE_COMPRESSION_TARGET_TOKENS)
         self.assertEqual(sent['config']['system_instruction']['parts'][0]['text'], 'tutor prompt')
         self.assertEqual(sent['model'], 'm')
 
     def test_switching_compression_off_keeps_default_window(self):
-        with patch.object(config, 'LIVE_COMPRESSION_TRIGGER_TOKENS', 0), \
-             patch.object(gemini_client, 'live_compression_config', config.live_compression_config):
+        with patch.object(gemini_client, 'LIVE_COMPRESSION_TRIGGER_TOKENS', 0):
             cfg = gemini_client.live_config('p')
         self.assertEqual(cfg['context_window_compression'], {'sliding_window': {}})
 

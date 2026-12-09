@@ -1,21 +1,60 @@
 import asyncio
 import logging
+import os
 from typing import AsyncIterator, Callable, Any
 
 from google import genai
 from google.genai import types
 
-from config import (
-    GEMINI_API_KEY,
-    GEMINI_LIVE_MODEL,
-    GEMINI_MEDIA_RESOLUTION,
-    GEMINI_TEMPERATURE,
-    GEMINI_VOICE_NAME,
-    live_compression_config,
-)
 from prompt import SYSTEM_PROMPT
 
 logger = logging.getLogger(__name__)
+
+# Live tunables. They live here, not in config.py, because the academic tutor
+# image ships this file and prompt.py but not config.py (whose required Supabase
+# env would crash it). config.py re-exports them for the rest of the server.
+# Read from the environment here (config.py requires it at server start); the eval
+# key guard swaps this attribute to keep evals off the production key.
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+GEMINI_LIVE_MODEL = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-3.1-flash-live-preview")
+GEMINI_VOICE_NAME = os.getenv("GEMINI_VOICE_NAME", "Zephyr")
+# Sampling temperature of the Live model. Unset = the API default (no value
+# sent). PR #14 suggested 0.4 so answers stick to the prompt and the cartillas
+# instead of improvising facts.
+GEMINI_TEMPERATURE = (
+    float(os.environ["GEMINI_TEMPERATURE"])
+    if os.getenv("GEMINI_TEMPERATURE", "").strip()
+    else None
+)
+# Resolución con la que Gemini tokeniza los frames de la cámara. LOW cuesta
+# ~4 veces menos por frame. Vacío = la del modelo.
+GEMINI_MEDIA_RESOLUTION = os.getenv("GEMINI_MEDIA_RESOLUTION", "MEDIA_RESOLUTION_LOW")
+
+# Compresión de ventana deslizante: al llegar a LIVE_COMPRESSION_TRIGGER_TOKENS
+#    el servidor descarta los turnos más viejos hasta quedar en
+#    LIVE_COMPRESSION_TARGET_TOKENS. La instrucción de sistema nunca se descarta,
+#    así que el conocimiento precargado no se pierde. 0 en el trigger la apaga.
+#    La instrucción de sistema pesa ~12k tokens (prompt ~3.7k + digestos ~8k):
+#    trigger y target deben quedar por encima de eso, o la ventana no deja
+#    espacio para el historial y comprime en cada turno. Medido en simulación:
+#    el historial crece ~1.000 tokens por turno y el target cuenta la instrucción
+#    de sistema. Con 24k/16k quedan entre ~4k y ~12k tokens de conversación
+#    (4 a 12 turnos de memoria). Bajar a 18k/14.5k ahorra ~10 % por turno pero
+#    deja solo 2 a 5 turnos de memoria: se mantiene 24k para no perder hilo.
+LIVE_COMPRESSION_TRIGGER_TOKENS = int(os.getenv("LIVE_COMPRESSION_TRIGGER_TOKENS", "24000"))
+LIVE_COMPRESSION_TARGET_TOKENS = int(os.getenv("LIVE_COMPRESSION_TARGET_TOKENS", "16000"))
+
+
+def live_compression_config() -> dict:
+    """`context_window_compression` para la config Live ({} si está apagada)."""
+    if LIVE_COMPRESSION_TRIGGER_TOKENS <= 0:
+        return {}
+    return {
+        "context_window_compression": {
+            "trigger_tokens": LIVE_COMPRESSION_TRIGGER_TOKENS,
+            "sliding_window": {"target_tokens": LIVE_COMPRESSION_TARGET_TOKENS},
+        }
+    }
 
 
 def live_config(

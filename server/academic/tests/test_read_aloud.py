@@ -81,6 +81,14 @@ class ReadInstructionTest(unittest.TestCase):
 
 
 class ReadHardeningTest(unittest.TestCase):
+    def test_matches_source_text_that_html_to_text_upper_cased(self):
+        # Moodle's html_to_text upper-cases headings and <strong>; the page shows them in their own case.
+        source = normalize("DURACIÓN: 28 horas.\n\nRESULTADO DE APRENDIZAJE\n\nExplica un problema.")
+        for text in ("Duración: 28 horas.", "Resultado de aprendizaje"):
+            self.assertIn(text, read_instruction(text, "normal", source))
+        with self.assertRaises(ReadRejected):
+            read_instruction("Resultado de otra cosa", "normal", source)
+
     def test_rejects_too_short_and_symbol_only_text(self):
         source = normalize("ab ... --- 12")
         for text in ("ab", " a ", "...", "---", "..."):

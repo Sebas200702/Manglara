@@ -34,7 +34,7 @@ def read_instruction(text: object, pace: object, normalized_source: str) -> str:
         raise ReadRejected(READ_ERROR)
     fragment = normalize(text)
     if (not READ_MIN_CHARS <= len(fragment) <= READ_MAX_CHARS or not any(c.isalnum() for c in fragment)
-            or fragment not in normalized_source):
+            or fragment.casefold() not in normalized_source.casefold()):
         raise ReadRejected(READ_ERROR)
     return (
         "Lee en voz alta, palabra por palabra y sin agregar comentarios, este fragmento "

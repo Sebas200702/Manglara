@@ -58,12 +58,15 @@ export function describeMediaError(err: unknown): string {
 }
 
 const BUSY_PATTERN = /atendiendo a muchas personas/i;
+/** Machine codes of the academic tutor (`ACADEMIC_READ_INVALID`...): the screen decides what each one means. */
+const ACADEMIC_CODE = /^ACADEMIC_[A-Z_]+$/;
 
 /** Maps an `{type: "error"}` message from the voice server. */
 export function describeServerError(message: string): string {
   if (/origen no permitido/i.test(message)) return CALL_ERROR_MESSAGES.originRejected;
   // Already written for the user by the server.
   if (BUSY_PATTERN.test(message)) return message;
+  if (ACADEMIC_CODE.test(message)) return message;
   return CALL_ERROR_MESSAGES.serverUnavailable;
 }
 

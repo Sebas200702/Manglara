@@ -55,6 +55,7 @@ export const useAcademicTutor = () => {
         if (text) { prepareResponseRef.current(); inFlightText.current = { text, retries: 0 }; client.current?.sendText(text) }
       },
       changed: setReading,
+      unreadable: () => setMessages((items) => [...items.slice(-99), { role: 'model', text: 'No pude leer esta página en voz alta.' }]),
       after: (ms, run) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer) },
     })
   }

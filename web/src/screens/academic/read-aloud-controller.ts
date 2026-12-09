@@ -20,6 +20,8 @@ export interface ReaderDeps {
   /** Un turno de lectura terminó y hay una pregunta escrita en espera. */
   sendQuestion: () => void
   changed: (snapshot: ReadSnapshot) => void
+  /** Ningún párrafo pudo leerse: el servidor los rechazó todos. */
+  unreadable?: () => void
   after: (ms: number, run: () => void) => () => void
 }
 
@@ -40,6 +42,7 @@ export class ReadAloudController {
   private answerStarted = false
   private skip = false
   private queuedQuestion = false
+  private rejections = 0
   private cancelTimer: (() => void) | undefined
 
   constructor(private readonly deps: ReaderDeps) {}
@@ -57,6 +60,7 @@ export class ReadAloudController {
     this.index = Math.min(Math.max(start, 0), paragraphs.length - 1)
     this.status = 'reading'
     this.queuedQuestion = false
+    this.rejections = 0
     this.begin()
   }
 
@@ -135,6 +139,7 @@ export class ReadAloudController {
 
   turnComplete() {
     if (this.turn === 'none' || (this.turn === 'answer' && !this.answerStarted)) return
+    if (this.turn === 'read') this.rejections = 0
     this.generated = true
     this.check()
   }
@@ -142,6 +147,18 @@ export class ReadAloudController {
   /** El servidor rechazó el fragmento (ACADEMIC_READ_INVALID): se salta sin audio. */
   rejected() {
     if (this.turn !== 'read') return
+    this.rejections += 1
+    if (this.rejections >= this.paragraphs.length && this.status === 'reading') {
+      // Todo el texto fue rechazado: no hay nada que leer; la sesión sigue abierta.
+      this.cancel()
+      this.turn = 'none'
+      this.generated = this.skip = false
+      this.status = 'idle'
+      this.rejections = 0
+      this.publish('stopped')
+      this.deps.unreadable?.()
+      return
+    }
     this.generated = true
     this.check()
   }

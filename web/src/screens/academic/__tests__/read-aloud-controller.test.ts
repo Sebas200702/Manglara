@@ -141,6 +141,40 @@ test('a rejected fragment is skipped without audio', () => {
   expect(log.spoken.map((s) => s.text)).toEqual(['Párrafo 1.', 'Párrafo 2.'])
 })
 
+test('rejected fragments are skipped one by one and reported as progress', () => {
+  const { reader, log, fire } = make()
+  reader.load(paragraphs, 0)
+  reader.rejected()
+  fire()
+  expect(last(log)).toEqual(['reading', 20, 1, 3])
+  reader.turnComplete()
+  fire()
+  expect(log.spoken.map((s) => s.text)).toEqual(['Párrafo 1.', 'Párrafo 2.', 'Párrafo 3.'])
+  expect(reader.snapshot.status).toBe('reading')
+})
+
+test('when every paragraph is rejected reading stops with a notice and the session stays usable', () => {
+  const calls: string[] = []
+  const log = { progress: [] as unknown[][] }
+  const reader = new ReadAloudController({
+    speak: () => true,
+    progress: (...args) => log.progress.push(args),
+    silence: () => {},
+    sendQuestion: () => {},
+    changed: () => {},
+    unreadable: () => calls.push('unreadable'),
+    after: (_ms, run) => { queueMicrotask(() => {}); pending = run; return () => { if (pending === run) pending = undefined } },
+  })
+  let pending: (() => void) | undefined
+  reader.load(paragraphs, 0)
+  for (let i = 0; i < 3 && reader.snapshot.status === 'reading'; i++) { reader.rejected(); const run = pending; pending = undefined; run?.() }
+  expect(calls).toEqual(['unreadable'])
+  expect(reader.snapshot.status).toBe('idle')
+  expect(log.progress.at(-1)).toEqual(['stopped', 30, 2, 3])
+  reader.load(paragraphs, 0)
+  expect(reader.snapshot.status).toBe('reading')
+})
+
 test('a new load while an answer is in flight waits for it, and reset clears everything', () => {
   const { reader, log, finish } = make()
   reader.beforeQuestion()

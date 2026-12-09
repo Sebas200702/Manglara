@@ -120,6 +120,19 @@ def test_retrieve_context_passes_names():
     check(ctx.startswith("[Módulo 5 — Página 9]"), "retrieve_context labels passages with their source")
 
 
+def test_recent_passages_are_not_reinjected():
+    passages_ = [chunk("Texto del módulo uno.", 0.1, page=3), chunk("Texto del módulo dos.", 0.2, page=4)]
+    recent = retrieval.RecentChunks(limit=2)
+    first = retrieval.assemble_context(passages_, recent=recent)
+    check("módulo uno" in first and "módulo dos" in first, "first injection carries both passages")
+    check(retrieval.assemble_context(passages_, recent=recent) == "", "same passages are not re-sent")
+    retrieval.assemble_context([chunk("Otro tema.", 0.1, page=5), chunk("Y otro más.", 0.1, page=6)], recent=recent)
+    check("módulo uno" in retrieval.assemble_context(passages_, recent=recent),
+          "passages that left the short memory can be injected again")
+    check(retrieval.assemble_context([chunk("x " * 2000, 0.1, page=1)]) == ""
+          and retrieval.RAG_MAX_CHARS == 2800, "default per-turn budget is 2800 chars")
+
+
 if __name__ == "__main__":
     test_passages()
     test_rank_prefers_keyword_passage_over_generic_chunk()
@@ -128,4 +141,5 @@ if __name__ == "__main__":
     test_retrieve_context_end_to_end()
     test_assemble_labels_sources()
     test_retrieve_context_passes_names()
+    test_recent_passages_are_not_reinjected()
     print(f"{_passed} checks OK")

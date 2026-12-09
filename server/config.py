@@ -35,6 +35,46 @@ GEMINI_TEMPERATURE = (
 )
 PORT = int(os.getenv("PORT", "8000"))
 
+# --- Costo de la sesión Live -----------------------------------------------
+# Gemini Live cobra TODO el contexto (instrucción de sistema + historial) en
+# cada turno, así que el costo crece con el tamaño del contexto, no solo con los
+# minutos de voz. Tres palancas, todas ajustables por entorno:
+#
+# 1. Compresión de ventana deslizante: al llegar a LIVE_COMPRESSION_TRIGGER_TOKENS
+#    el servidor descarta los turnos más viejos hasta quedar en
+#    LIVE_COMPRESSION_TARGET_TOKENS. La instrucción de sistema nunca se descarta,
+#    así que el conocimiento precargado no se pierde. 0 en el trigger la apaga.
+#    La instrucción de sistema pesa ~12k tokens (prompt ~3.7k + digestos ~8k):
+#    trigger y target deben quedar por encima de eso, o la ventana no deja
+#    espacio para el historial y comprime en cada turno. Medido en simulación:
+#    el historial crece ~1.000 tokens por turno y el target cuenta la instrucción
+#    de sistema. Con 24k/16k quedan entre ~4k y ~12k tokens de conversación
+#    (4 a 12 turnos de memoria). Bajar a 18k/14.5k ahorra ~10 % por turno pero
+#    deja solo 2 a 5 turnos de memoria: se mantiene 24k para no perder hilo.
+LIVE_COMPRESSION_TRIGGER_TOKENS = int(os.getenv("LIVE_COMPRESSION_TRIGGER_TOKENS", "24000"))
+LIVE_COMPRESSION_TARGET_TOKENS = int(os.getenv("LIVE_COMPRESSION_TARGET_TOKENS", "16000"))
+# 2. Conocimiento precargado en la instrucción de sistema: ver VOICE_PRELOAD_CHARS
+#    (más abajo, caracteres de digest).
+#    36.000 cubre todas las cartillas del currículo (módulos + introducción,
+#    ~34.700 chars); los documentos complementarios (informes, webinars) se
+#    anuncian por nombre y se recuperan por búsqueda (RAG). Bajarlo a 24.000
+#    deja la introducción también en RAG y ahorra ~2.700 tokens por turno.
+# 3. Contexto recuperado por turno (RAG): tope de caracteres y sin repetir los
+#    pasajes que ya se inyectaron hace poco en la misma conversación.
+RAG_MAX_CHARS = int(os.getenv("RAG_MAX_CHARS", "2800"))
+
+
+def live_compression_config() -> dict:
+    """`context_window_compression` para la config Live ({} si está apagada)."""
+    if LIVE_COMPRESSION_TRIGGER_TOKENS <= 0:
+        return {}
+    return {
+        "context_window_compression": {
+            "trigger_tokens": LIVE_COMPRESSION_TRIGGER_TOKENS,
+            "sliding_window": {"target_tokens": LIVE_COMPRESSION_TARGET_TOKENS},
+        }
+    }
+
 # Orígenes extra del frontend con permiso CORS (coma-separados), p. ej. la web
 # desplegada: la pantalla de reuniones llama a la API REST del backend.
 CORS_ALLOW_ORIGINS = [
@@ -72,7 +112,7 @@ VOICE_MAX_SESSION_MIN = float(os.getenv("VOICE_MAX_SESSION_MIN", "0"))
 VOICE_VAD_SILENCE_MS = int(os.getenv("VOICE_VAD_SILENCE_MS", "") or "0")
 # Conocimiento precargado en el system prompt de cada sesión (caracteres).
 # Menos = conexión más barata; la recuperación (RAG) sigue cubriendo el resto.
-VOICE_PRELOAD_CHARS = int(os.getenv("VOICE_PRELOAD_CHARS", "60000"))
+VOICE_PRELOAD_CHARS = int(os.getenv("VOICE_PRELOAD_CHARS", "36000"))
 # Resolución con la que Gemini tokeniza los frames de la cámara. LOW cuesta
 # ~4 veces menos por frame. Vacío = la del modelo.
 GEMINI_MEDIA_RESOLUTION = os.getenv("GEMINI_MEDIA_RESOLUTION", "MEDIA_RESOLUTION_LOW")

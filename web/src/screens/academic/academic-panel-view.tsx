@@ -27,7 +27,7 @@ export const AcademicPanelView = ({ tutor }: { tutor: AcademicTutor }) => {
       )}
       <p className="academic-context-pill">
         <BookOpen size={14} aria-hidden="true" />
-        <span>Leyendo:</span>
+        <span>Leyendo:</span>{" "}
         <b>{tutor.academic?.lessonTitle ?? "…"}</b>
       </p>
       <div ref={tutor.conversation} role="log" aria-label="Mensajes de tutoría" aria-live="polite" className="academic-messages">

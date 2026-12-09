@@ -35,6 +35,9 @@ export const useAcademicTutor = () => {
   const [connected, setConnected] = useState(false)
   const [speaking, setSpeaking] = useState(false)
   const [panelLayout, setPanelLayout] = useState(false)
+  // Full-screen tutor (standalone or the Moodle activity): the avatar stage is always on screen. The host announces
+  // the docked panel within milliseconds; until then (grace period) no avatar is created.
+  const [fullLayout, setFullLayout] = useState(false)
   const [readable, setReadable] = useState(false)
   const [callActive, setCallActive] = useState(false)
   const inFrame = window.parent !== window
@@ -105,6 +108,13 @@ export const useAcademicTutor = () => {
 
   useEffect(() => {
     if (!academic) return
+    if (!inFrame) { setFullLayout(true); return }
+    const timer = setTimeout(() => setFullLayout(true), 400)
+    return () => clearTimeout(timer)
+  }, [academic, inFrame])
+
+  useEffect(() => {
+    if (!academic) return
     const embedded = connectAcademicFrame(academic.parentOrigin, stop, () => setPanelLayout(true), {
       setReadable,
       read: (paragraphs, start) => {
@@ -136,7 +146,7 @@ export const useAcademicTutor = () => {
 
   // The avatar renders only while it is on screen (voice call or read aloud; always when standalone) and is
   // created on first need. It receives a copy of the audio for lip-sync; playback never depends on it.
-  const avatarActive = !inFrame || callActive || reading.status !== 'idle'
+  const avatarActive = (fullLayout && !panelLayout) || callActive || reading.status !== 'idle'
   const feedTap = useCallback((pcm: ArrayBuffer, delayMs: number) => {
     const generation = tapGeneration.current
     setTimeout(() => {

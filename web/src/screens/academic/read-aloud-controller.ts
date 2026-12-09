@@ -25,8 +25,8 @@ export interface ReaderDeps {
   after: (ms: number, run: () => void) => () => void
 }
 
-/** Pausa tras terminar el turno de generación, para ver si el avatar empezó a hablar. */
-export const SETTLE_MS = 600
+/** Pausa tras terminar el turno de generación, para ver si la reproducción ya empezó (la voz ya no depende del avatar). */
+export const SETTLE_MS = 150
 
 type Turn = 'none' | 'read' | 'answer'
 

@@ -26,6 +26,8 @@ export const useAcademicTutor = () => {
   const [connected, setConnected] = useState(false)
   const [speaking, setSpeaking] = useState(false)
   const [panelLayout, setPanelLayout] = useState(false)
+  const [readable, setReadable] = useState(false)
+  const pendingQuestion = useRef<string | null>(null)
   const [connecting, setConnecting] = useState(false)
   const [responding, setResponding] = useState(false)
   const [hasResponse, setHasResponse] = useState(false)
@@ -42,6 +44,7 @@ export const useAcademicTutor = () => {
     clearInterval(heartbeat.current)
     clearTimeout(connectionTimer.current)
     clearTimeout(responseTimer.current)
+    pendingQuestion.current = null
     client.current?.disconnect()
     client.current = null
     avatar.current?.stopStream()
@@ -53,7 +56,7 @@ export const useAcademicTutor = () => {
 
   useEffect(() => {
     if (!academic) return
-    const embedded = connectAcademicFrame(academic.parentOrigin, stop, () => setPanelLayout(true))
+    const embedded = connectAcademicFrame(academic.parentOrigin, stop, () => setPanelLayout(true), { setReadable })
     frame.current = embedded
     return () => { embedded.dispose(); frame.current = null }
   }, [academic, stop])
@@ -121,7 +124,15 @@ export const useAcademicTutor = () => {
     }, 30000)
     const origin = window.location.origin.replace(/^https:/, 'wss:')
     const connection = new VoiceClient({
-      onSessionReady: () => { clearTimeout(connectionTimer.current); if (active.current) { setConnected(true); setConnecting(false) } },
+      onSessionReady: () => {
+        clearTimeout(connectionTimer.current)
+        if (!active.current) return
+        setConnected(true)
+        setConnecting(false)
+        const queued = pendingQuestion.current
+        pendingQuestion.current = null
+        if (queued) setTimeout(() => sendRef.current(queued), 0)
+      },
       onTranscript: (role, text) => {
         setMessages((items) => {
           const last = items.at(-1)
@@ -180,7 +191,22 @@ export const useAcademicTutor = () => {
     setMessages((items) => [...items.slice(-99), { role: 'user', text: trimmed }])
     return true
   }
+  const sendRef = useRef(send)
+  sendRef.current = send
+  /** Pregunta escrita: abre antes la sesión de texto si todavía no existe. */
+  const ask = (text: string) => {
+    const trimmed = text.trim()
+    if (!trimmed || trimmed.length > 4000) return false
+    if (connected) return send(trimmed)
+    if (active.current || !academic) return false
+    pendingQuestion.current = trimmed
+    void start(false)
+    return true
+  }
+  const requestRead = () => frame.current?.readRequest()
   const close = () => { stop(); frame.current?.close() }
   const canStart = Boolean(academic && (avatarReady || avatarError) && !connected && !connecting)
-  return { container, conversation, academic, error, avatarError, avatarReady, canStart, panelLayout, connected, speaking, connecting, responding, hasResponse, messages, start, close, stop, send }
+  return { container, conversation, academic, error, avatarError, avatarReady, canStart, panelLayout, connected, speaking, connecting, responding, hasResponse, messages, readable, start, close, stop, send, ask, requestRead }
 }
+
+export type AcademicTutor = ReturnType<typeof useAcademicTutor>

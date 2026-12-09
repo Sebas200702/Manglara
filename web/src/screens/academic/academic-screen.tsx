@@ -2,6 +2,7 @@ import { ArrowUp, Leaf, MessageCircle, Mic, X } from "lucide-react";
 import { useRef } from "react";
 import { Avatar } from "../../components/avatar/avatar";
 import { MangroveVideo } from "../../components/brand/mangrove-video";
+import { AcademicPanelView } from "./academic-panel-view";
 import { useAcademicTutor } from "./use-academic-tutor";
 import "./academic-screen.css";
 import "./academic-conversation.css";
@@ -13,7 +14,7 @@ export const AcademicScreen = () => {
   const input = useRef<HTMLInputElement | null>(null);
   return (
     <main className={`academic-studio${tutor.panelLayout ? " is-lesson-panel" : ""}`}>
-      {tutor.panelLayout && <h1 className="sr-only">Manglara · {tutor.academic?.lessonTitle}</h1>}
+      {tutor.panelLayout && <h1 className="sr-only">{tutor.academic?.lessonTitle ?? "Manglara"}</h1>}
       <header hidden={tutor.panelLayout} className="academic-studio-header">
         <div className="academic-studio-title">
           <Leaf size={20} aria-hidden="true" />
@@ -34,7 +35,7 @@ export const AcademicScreen = () => {
       )}
       <div className="academic-workspace">
         <section aria-label="Avatar Manglara" className="academic-stage">
-          <MangroveVideo />
+          {tutor.panelLayout ? null : <MangroveVideo />}
           <div className="academic-avatar">
             <Avatar
               state={
@@ -47,6 +48,8 @@ export const AcademicScreen = () => {
               containerRef={tutor.container}
             />
           </div>
+          {tutor.panelLayout ? null : (
+            <>
           <div className="academic-stage-label">
             <span className={tutor.connected ? "is-connected" : ""} />
             Tu guía en el manglar
@@ -99,7 +102,12 @@ export const AcademicScreen = () => {
               </button>
             </div>
           )}
+            </>
+          )}
         </section>
+        {tutor.panelLayout ? (
+          <AcademicPanelView tutor={tutor} />
+        ) : (
         <section aria-label="Conversación" className="academic-conversation">
           <header className="academic-chat-heading">
             <div>
@@ -196,6 +204,7 @@ export const AcademicScreen = () => {
             </p>
           </details>
         </section>
+        )}
       </div>
     </main>
   );

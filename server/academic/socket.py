@@ -13,6 +13,7 @@ from academic.gateway import COOKIE, gateway_call, valid_token
 from academic.context_types import AcademicContext
 from academic.view_context import require_view
 from academic.output_gate import OutputGate, PolicyStop
+from academic.read_aloud import READ_ERROR, ReadRejected, normalize, read_instruction
 from academic.reviewer import AcademicReviewer
 from gemini_client import GeminiLiveClient
 
@@ -42,6 +43,8 @@ async def voice(ws: WebSocket):
         require_view(academic, ws.query_params.get("view"))
         stage = "SOURCE_UNAVAILABLE"
         source = lesson_source(academic)
+        normalized_source = normalize(source)
+        reads = {"pending": 0}
         stage = "CALL_UNAVAILABLE"
         lease = await gateway_call("/internal/call/claim", {"token": token})
         await ws.accept()
@@ -70,15 +73,21 @@ async def voice(ws: WebSocket):
             await ws.send_json({"type": "turn_complete"})
 
         async def spoken_question(_text):
-            usage["questions"] += 1
+            if not reads["pending"]:
+                usage["questions"] += 1
 
         model_turn_complete = gate.complete if gate else turn_complete
 
         async def counted_turn_complete():
-            usage["answers"] += 1
+            # Los turnos de lectura no cuentan como respuestas; sí cuentan duración y audio.
+            if reads["pending"]:
+                reads["pending"] -= 1
+            else:
+                usage["answers"] += 1
             await model_turn_complete()
 
         async def interrupted():
+            reads["pending"] = 0
             await ws.send_json({"type": "interrupted"})
 
         gemini.transcript_callback = gate.transcript if gate else transcript
@@ -111,6 +120,19 @@ async def voice(ws: WebSocket):
                     usage["inputCharacters"] += len(data)
                     usage["questions"] += 1
                     await gemini.send_text(data)
+                elif kind == "read":
+                    # Un turno de lectura o pregunta a la vez; error propio sin cerrar la conexión.
+                    try:
+                        if reads["pending"]:
+                            raise ReadRejected(READ_ERROR)
+                        instruction = read_instruction(msg.get("text"), msg.get("pace"), normalized_source)
+                    except ReadRejected:
+                        await ws.send_json({"type": "error", "message": READ_ERROR})
+                        continue
+                    if gate:
+                        gate.begin_text(instruction)
+                    reads["pending"] += 1
+                    await gemini.send_text(instruction)
                 elif kind == "audio" and isinstance(data, str):
                     pcm = base64.b64decode(data, validate=True)
                     if len(pcm) > 32000:

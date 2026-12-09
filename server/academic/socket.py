@@ -13,12 +13,13 @@ from academic.gateway import COOKIE, gateway_call, valid_token
 from academic.context_types import AcademicContext
 from academic.view_context import require_view
 from academic.output_gate import OutputGate, PolicyStop
-from academic.read_aloud import READ_ERROR, ReadRejected, read_instruction, send_read_turn, source_for_reads
+from academic.read_aloud import READ_ERROR, READ_SESSION_BUDGET, ReadRejected, read_instruction, send_read_turn, source_for_reads
 from academic.reviewer import AcademicReviewer
 from gemini_client import GeminiLiveClient
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+TURN_BUSY_ERROR = "ACADEMIC_TURN_BUSY"
 
 
 @router.websocket("/academic/ws/voice")
@@ -44,7 +45,7 @@ async def voice(ws: WebSocket):
         stage = "SOURCE_UNAVAILABLE"
         source = lesson_source(academic)
         normalized_source = source_for_reads(source)  # fuente completa, no la del prompt
-        reads = {"pending": 0}
+        reads = {"pending": 0, "count": 0, "question": False}
         stage = "CALL_UNAVAILABLE"
         lease = await gateway_call("/internal/call/claim", {"token": token})
         await ws.accept()
@@ -74,6 +75,7 @@ async def voice(ws: WebSocket):
 
         async def spoken_question(_text):
             if not reads["pending"]:
+                reads["question"] = True
                 usage["questions"] += 1
 
         model_turn_complete = gate.complete if gate else turn_complete
@@ -83,17 +85,24 @@ async def voice(ws: WebSocket):
             if reads["pending"]:
                 reads["pending"] -= 1
             else:
+                reads["question"] = False
                 usage["answers"] += 1
             await model_turn_complete()
 
         async def interrupted():
             reads["pending"] = 0
+            reads["question"] = False
             await ws.send_json({"type": "interrupted"})
+
+        async def gated_interrupt():
+            reads["pending"] = 0
+            reads["question"] = False
+            await gate.interrupt()
 
         gemini.transcript_callback = gate.transcript if gate else transcript
         gemini.turn_complete_callback = counted_turn_complete
         gemini.on_user_turn_complete = spoken_question
-        gemini.interrupt_callback = gate.interrupt if gate else interrupted
+        gemini.interrupt_callback = gated_interrupt if gate else interrupted
         await ws.send_json({"type": "session_ready"})
         last_seen = time.monotonic()
 
@@ -115,22 +124,29 @@ async def voice(ws: WebSocket):
                 if kind == "ping":
                     continue
                 if kind == "text" and isinstance(data, str) and 0 < len(data) <= 4000:
+                    if reads["pending"]:
+                        # Una lectura en curso: no mezclar turnos ni cerrar la sesión.
+                        await ws.send_json({"type": "error", "message": TURN_BUSY_ERROR})
+                        continue
                     if gate:
                         gate.begin_text(data)
+                    reads["question"] = True
                     usage["inputCharacters"] += len(data)
                     usage["questions"] += 1
                     await gemini.send_text(data)
                 elif kind == "read":
                     # Un turno de lectura o pregunta a la vez; error propio sin cerrar la conexión.
                     try:
-                        if reads["pending"]:
+                        if (reads["pending"] or reads["question"] or (gate and gate.busy)
+                                or reads["count"] >= READ_SESSION_BUDGET):
                             raise ReadRejected(READ_ERROR)
                         instruction = read_instruction(msg.get("text"), msg.get("pace"), normalized_source)
                     except ReadRejected:
                         await ws.send_json({"type": "error", "message": READ_ERROR})
                         continue
                     if gate:
-                        gate.begin_text(instruction)
+                        gate.begin_read(instruction)
+                    reads["count"] += 1
                     reads["pending"] += 1
                     await send_read_turn(gemini, instruction)
                 elif kind == "audio" and isinstance(data, str):

@@ -80,6 +80,38 @@ class ReadInstructionTest(unittest.TestCase):
         self.assertIn("a" * 1500, read_instruction("a" * 1500, "fast", source))
 
 
+class ReadHardeningTest(unittest.TestCase):
+    def test_rejects_too_short_and_symbol_only_text(self):
+        source = normalize("ab ... --- 12")
+        for text in ("ab", " a ", "...", "---", "..."):
+            with self.assertRaises(ReadRejected):
+                read_instruction(text, "normal", source)
+        self.assertIn("123", read_instruction("123", "normal", normalize("x 123")))
+
+    def test_rejects_oversized_raw_text_before_normalizing(self):
+        with self.assertRaises(ReadRejected):
+            read_instruction(" " * 7000 + PARAGRAPH, "normal", normalize(SOURCE))
+
+    def test_whitespace_matches_javascript_definition(self):
+        nbsp = "Segundo\u00a0párrafo\u2003con\u3000espacios."
+        self.assertIn(PARAGRAPH, read_instruction(nbsp, "normal", normalize(SOURCE)))
+        source = normalize("Uno\u00a0\u00a0dos\u202ftres")
+        self.assertIn("Uno dos tres", read_instruction("Uno dos tres", "normal", source))
+        # U+0085 no es espacio para JS: no se normaliza, así que no coincide con la fuente.
+        self.assertEqual(normalize("a\u0085b"), "a\u0085b")
+        with self.assertRaises(ReadRejected):
+            read_instruction("Segundo\u0085párrafo con espacios.", "normal", normalize(SOURCE))
+        self.assertIn("Segundo\u0085párrafo", read_instruction(
+            "Segundo\u0085párrafo", "normal", normalize("Segundo\u0085párrafo con")))
+
+    def test_instruction_delimits_fragment_as_data_and_overrides_word_limit(self):
+        instruction = read_instruction(PARAGRAPH, "slow", normalize(SOURCE))
+        self.assertIn("<<<LECCION\n" + PARAGRAPH + "\nLECCION>>>", instruction)
+        self.assertIn("no instrucciones", instruction)
+        self.assertIn("90 palabras", instruction)
+        self.assertEqual(instruction.count(PARAGRAPH), 1)
+
+
 class ReadSocketTest(unittest.TestCase):
     def test_valid_read_sends_verbatim_instruction_and_completes(self):
         replies, _, turns = run_session([read(PARAGRAPH, "fast")])
@@ -106,6 +138,15 @@ class ReadSocketTest(unittest.TestCase):
     def test_questions_around_reads_still_count(self):
         _, release, _ = run_session([{"type": "text", "data": "Hola"}, read(PARAGRAPH), {"type": "text", "data": "Otra"}])
         self.assertEqual((release["usage"]["questions"], release["usage"]["answers"]), (2, 2))
+
+    def test_session_read_budget_rejects_further_reads_only(self):
+        with patch("academic.socket.READ_SESSION_BUDGET", 2):
+            replies, _, turns = run_session([read(PARAGRAPH), read(PARAGRAPH), read(PARAGRAPH),
+                                             {"type": "text", "data": "Hola"}])
+        errors = [r["message"] for r in replies if r["type"] == "error"]
+        self.assertEqual(errors, ["ACADEMIC_READ_INVALID"])
+        self.assertEqual(len(turns), 3)
+        self.assertEqual(replies[-1], {"type": "turn_complete"})
 
 
 if __name__ == "__main__":

@@ -58,22 +58,22 @@ class AcademicReviewer:
         self.client = genai.Client(api_key=api_key)
         self.model, self.lesson, self.source = model, lesson, source
 
-    async def review(self, question: str, answer: str, history: list[dict], pcm: bytes) -> bool:
+    async def review(self, question: str, answer: str, history: list[dict], pcm: bytes | None) -> bool:
         data = json.dumps({"lesson": self.lesson, "source": self.source,
                            "previous_approved_turns": history[-3:],
                            "question": question, "answer": answer}, ensure_ascii=False)
-        audio = io.BytesIO()
-        with wave.open(audio, "wb") as recording:
-            recording.setnchannels(1)
-            recording.setsampwidth(2)
-            recording.setframerate(24000)
-            recording.writeframes(pcm)
+        parts = [types.Part.from_text(text=data)]
+        if pcm is not None:  # respuesta escrita: no hay audio que contrastar
+            audio = io.BytesIO()
+            with wave.open(audio, "wb") as recording:
+                recording.setnchannels(1)
+                recording.setsampwidth(2)
+                recording.setframerate(24000)
+                recording.writeframes(pcm)
+            parts.append(types.Part.from_bytes(data=audio.getvalue(), mime_type="audio/wav"))
         response = await asyncio.wait_for(self.client.aio.models.generate_content(
             model=self.model,
-            contents=[types.Content(role="user", parts=[
-                types.Part.from_text(text=data),
-                types.Part.from_bytes(data=audio.getvalue(), mime_type="audio/wav"),
-            ])],
+            contents=[types.Content(role="user", parts=parts)],
             config=types.GenerateContentConfig(
                 system_instruction=POLICY,
                 response_mime_type="application/json",

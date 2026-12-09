@@ -190,6 +190,10 @@ export class VoiceClient {
   private cameraEnabled = true;
   private callbacks: VoiceClientCallbacks;
   private audioChunkSink: ((pcm: ArrayBuffer) => void) | null = null;
+  /** Receives a COPY of every audio chunk (for lip-sync); playback never depends on it. */
+  private audioTap: ((pcm: ArrayBuffer, delayMs: number) => void) | null = null;
+  /** While true incoming audio is dropped and playback is flushed (reading paused, learner asking). */
+  private playbackSilenced = false;
 
   /**
    * True while a call is live (started and not yet hung up). Gates auto-reconnect:
@@ -251,6 +255,20 @@ export class VoiceClient {
    */
   setAudioChunkSink(sink: ((pcm: ArrayBuffer) => void) | null): void {
     this.audioChunkSink = sink;
+  }
+
+  /**
+   * Gives an observer (the avatar) a copy of every assistant chunk plus the delay in ms until it is heard.
+   * Audio is always played by the built-in queue; the tap can come and go without affecting it.
+   */
+  setAudioTap(tap: ((pcm: ArrayBuffer, delayMs: number) => void) | null): void {
+    this.audioTap = tap;
+  }
+
+  /** Drops queued audio and ignores new chunks until switched off again. */
+  setPlaybackSilenced(silenced: boolean): void {
+    this.playbackSilenced = silenced;
+    if (silenced) this.playbackQueue?.stop();
   }
 
   get isConnected(): boolean {
@@ -425,10 +443,11 @@ export class VoiceClient {
         }
         if (this.audioChunkSink) {
           this.audioChunkSink(base64ToArrayBuffer(msg.data));
-        } else {
-          this.playbackQueue?.enqueue(msg.data, (speaking) =>
+        } else if (!this.playbackSilenced) {
+          const delaySeconds = this.playbackQueue?.enqueue(msg.data, (speaking) =>
             this.callbacks.onSpeakingChange?.(speaking)
           );
+          this.audioTap?.(base64ToArrayBuffer(msg.data), (delaySeconds ?? 0) * 1000);
         }
         break;
       case "transcript":

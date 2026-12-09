@@ -23,6 +23,8 @@ export const useAcademicTutor = () => {
   const awaiting = useRef(false)
   const speakingNow = useRef(false)
   const frame = useRef<ReturnType<typeof connectAcademicFrame> | null>(null)
+  const tapGeneration = useRef(0)
+  const avatarLive = useRef(false)
   const [academic, setAcademic] = useState<AcademicContext | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [avatarError, setAvatarError] = useState(false)
@@ -32,6 +34,7 @@ export const useAcademicTutor = () => {
   const [panelLayout, setPanelLayout] = useState(false)
   const [readable, setReadable] = useState(false)
   const [callActive, setCallActive] = useState(false)
+  const inFrame = window.parent !== window
   const [muted, setMuted] = useState(false)
   const [showTranscript, setShowTranscript] = useState(false)
   const [caption, setCaption] = useState('')
@@ -48,7 +51,7 @@ export const useAcademicTutor = () => {
     reader.current = new ReadAloudController({
       speak: (text, pace) => client.current?.sendRead(text, pace) ?? false,
       progress: (state, id, index, total) => frame.current?.readProgress(state, id, index, total),
-      silence: (on) => { silenced.current = on; if (on) avatar.current?.interrupt() },
+      silence: (on) => { silenced.current = on; tapGeneration.current++; client.current?.setPlaybackSilenced(on); if (on) avatar.current?.interrupt() },
       sendQuestion: () => {
         const text = queuedText.current
         queuedText.current = null
@@ -84,7 +87,7 @@ export const useAcademicTutor = () => {
     reader.current?.reset()
     client.current?.disconnect()
     client.current = null
-    avatar.current?.stopStream()
+    avatar.current?.interrupt()
     setConnected(false)
     setSpeaking(false)
     setConnecting(false)
@@ -125,22 +128,32 @@ export const useAcademicTutor = () => {
     return () => abort.abort()
   }, [])
 
+  // The avatar renders only while it is on screen (voice call or read aloud; always when standalone) and is
+  // created on first need. It receives a copy of the audio for lip-sync; playback never depends on it.
+  const avatarActive = !inFrame || callActive || reading.status !== 'idle'
+  const feedTap = useCallback((pcm: ArrayBuffer, delayMs: number) => {
+    const generation = tapGeneration.current
+    setTimeout(() => {
+      if (generation === tapGeneration.current && !silenced.current) avatar.current?.feedAudio(pcm)
+    }, delayMs)
+  }, [])
   useEffect(() => {
-    if (!container.current) return
+    if (!avatarActive || avatar.current || !container.current) return
     const controller = new AvatarController(container.current, {
       onReady: () => setAvatarReady(true),
       onError: () => setAvatarError(true),
-      onSpeakingChange: (speaking) => {
-        speakingNow.current = speaking
-        setSpeaking(speaking)
-        reader.current?.speaking(speaking)
-        client.current?.setInputSuppressed(speaking || awaiting.current)
-      },
     })
     avatar.current = controller
     void controller.init().catch(() => setAvatarError(true))
-    return () => { stop(); controller.dispose(); avatar.current = null }
-  }, [stop])
+  }, [avatarActive])
+  useEffect(() => () => { stop(); avatar.current?.dispose(); avatar.current = null }, [stop])
+  useEffect(() => {
+    const live = avatarActive && avatarReady
+    avatarLive.current = live
+    client.current?.setAudioTap(live ? feedTap : null)
+    if (live) void avatar.current?.activate().catch(() => setAvatarError(true))
+    else avatar.current?.deactivate()
+  }, [avatarActive, avatarReady, feedTap])
 
   useEffect(() => {
     avatar.current?.setState(speaking ? 'speaking' : connected ? 'listening' : 'idle')
@@ -218,8 +231,14 @@ export const useAcademicTutor = () => {
         setHasResponse(true)
       },
       onResponsePending: prepareResponse,
-      onSpeakingChange: (speaking) => { speakingNow.current = speaking; setSpeaking(speaking); reader.current?.speaking(speaking) },
+      onSpeakingChange: (speaking) => {
+        speakingNow.current = speaking
+        setSpeaking(speaking)
+        reader.current?.speaking(speaking)
+        client.current?.setInputSuppressed(speaking || awaiting.current)
+      },
       onInterrupted: () => {
+        tapGeneration.current++
         reader.current?.voiceQuestion()
         avatar.current?.interrupt()
         clearTimeout(responseTimer.current)
@@ -250,11 +269,10 @@ export const useAcademicTutor = () => {
     client.current = connection
     try {
       // La salida de voz es común a ambos modos; solo entrada por voz pide micrófono.
-      if (avatar.current?.isReady) {
-        await avatar.current.startStream()
-        connection.setAudioChunkSink((pcm) => { if (!silenced.current) avatar.current?.feedAudio(pcm) })
-      } else if (!voice) await connection.startPlayback()
-      if (!active.current) { connection.disconnect(); avatar.current?.stopStream(); return }
+      // Audio always plays through the built-in queue; the avatar only gets a copy while it is on screen.
+      connection.setAudioTap(avatarLive.current ? feedTap : null)
+      await connection.startPlayback()
+      if (!active.current) { connection.disconnect(); return }
       await connection.connect()
       if (!active.current) { connection.disconnect(); return }
       if (voice) {
@@ -334,7 +352,7 @@ export const useAcademicTutor = () => {
   const requestRead = () => frame.current?.readRequest()
   const close = () => { stop(); frame.current?.close() }
   const canStart = Boolean(academic && (avatarReady || avatarError) && !connected && !connecting)
-  return { container, conversation, academic, error, avatarError, avatarReady, canStart, panelLayout, connected, speaking, connecting, responding, hasResponse, messages, readable, callActive, muted, caption, showTranscript, setShowTranscript, startCall, endCall, toggleMute, start, close, stop, send, ask, requestRead, reading, readActive, readPlayer, readControl, setReadPace, status }
+  return { container, conversation, avatarActive, academic, error, avatarError, avatarReady, canStart, panelLayout, connected, speaking, connecting, responding, hasResponse, messages, readable, callActive, muted, caption, showTranscript, setShowTranscript, startCall, endCall, toggleMute, start, close, stop, send, ask, requestRead, reading, readActive, readPlayer, readControl, setReadPace, status }
 }
 
 export type AcademicTutor = ReturnType<typeof useAcademicTutor>

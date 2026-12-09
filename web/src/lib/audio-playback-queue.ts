@@ -1,5 +1,11 @@
 const SAMPLE_RATE = 24000;
 
+/**
+ * Jitter buffer: when playback starts (or restarts after running dry) the first chunk is scheduled this far
+ * ahead of the clock, so chunks that arrive a little late do not leave audible gaps.
+ */
+export const PLAYBACK_LEAD_SECONDS = 0.15;
+
 function base64ToPcm16(base64: string): Int16Array {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
@@ -28,9 +34,10 @@ export class AudioPlaybackQueue {
     return this._isPlaying;
   }
 
-  enqueue(base64Pcm: string, onSpeakingChange?: (speaking: boolean) => void): void {
+  /** Schedules a chunk and returns how many seconds from now it starts playing (0 when empty). */
+  enqueue(base64Pcm: string, onSpeakingChange?: (speaking: boolean) => void): number {
     const pcm16 = base64ToPcm16(base64Pcm);
-    if (pcm16.length === 0) return;
+    if (pcm16.length === 0) return 0;
 
     const float32 = pcm16ToFloat32(pcm16);
     const buffer = this.ctx.createBuffer(1, float32.length, SAMPLE_RATE);
@@ -42,8 +49,9 @@ export class AudioPlaybackQueue {
 
     const now = this.ctx.currentTime;
     if (this.nextStartTime < now) {
-      this.nextStartTime = now;
+      this.nextStartTime = now + PLAYBACK_LEAD_SECONDS;
     }
+    const startsIn = this.nextStartTime - now;
 
     const wasPlaying = this._isPlaying;
     this._isPlaying = true;
@@ -60,6 +68,7 @@ export class AudioPlaybackQueue {
         onSpeakingChange?.(false);
       }
     };
+    return startsIn;
   }
 
   stop(): void {

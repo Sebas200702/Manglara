@@ -1,10 +1,14 @@
 .is-lesson-panel { position: relative; --am-orange: #ffab4d; --am-orange-50: #fff3e4; background: #fff; }
 .is-lesson-panel .academic-studio-header { display: none; }
 .is-lesson-panel .academic-workspace { display: flex; flex-direction: column; padding: 0; gap: 0; }
-/* El avatar sigue montado (TalkingHead necesita tamaño) pero fuera de pantalla hasta la llamada. */
-.is-lesson-panel .academic-stage {
-  position: absolute; left: -9999px; top: 0; width: 132px; height: 132px; border-radius: 50%; pointer-events: none;
+/* El avatar solo existe en pantalla mientras hay voz (llamada o lectura); fuera de eso no se monta ni renderiza. */
+.is-lesson-panel .academic-stage { display: none; }
+.is-lesson-panel.is-avatar-on:not(.is-call) .academic-stage {
+  display: block; position: relative; flex: none; width: 96px; height: 96px; margin: 12px auto 0;
+  border: 3px solid #ffab4d; border-radius: 50%; background: #dde8b7; overflow: hidden; pointer-events: none;
 }
+.is-lesson-panel.is-avatar-on:not(.is-call) .academic-stage::after { display: none; }
+.is-lesson-panel.is-call .academic-stage { display: block; width: 132px; height: 132px; }
 .academic-panel-conversation {
   flex: 1; border: 0; border-radius: 0; padding: 0; background: #fff; color: #193a5f;
 }

@@ -82,6 +82,7 @@ declare module "@met4citizen/talkinghead" {
     constructor(node: HTMLElement, opt?: TalkingHeadOptions);
     audioCtx: AudioContext;
     audioStreamGainNode: GainNode;
+    audioReverbNode: AudioNode;
     audioSpeechGainNode: GainNode;
     mtAvatar: Record<string, MorphTargetEntry | undefined>;
     opt: TalkingHeadOptions;

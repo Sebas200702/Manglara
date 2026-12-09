@@ -364,7 +364,7 @@ export class AvatarController {
   private timeData: Uint8Array | null = null;
 
   /** Enter streaming mode and wire HeadAudio. Idempotent across calls. */
-  async startStream(): Promise<void> {
+  async startStream(options: { silent?: boolean } = {}): Promise<void> {
     const head = this.head;
     console.log("[headaudio] startStream called; head?", !!head, "streaming?", this.streaming);
     if (!head || this.streaming) return;
@@ -406,6 +406,14 @@ export class AvatarController {
     );
     this.streaming = true;
     this.resetVisemeState("startStream");
+    if (options.silent) {
+      // The voice is played elsewhere: keep this graph silent (analyser and HeadAudio taps stay connected).
+      try {
+        head.audioStreamGainNode.disconnect(head.audioReverbNode);
+      } catch {
+        // already disconnected
+      }
+    }
 
     // AFTER streamStart: it recreates the AudioContext when the requested sample
     // rate differs from the current one, so reading latency earlier would measure a
@@ -884,6 +892,20 @@ export class AvatarController {
     this.head?.streamInterrupt(); // stops playback and purges queued visemes
     this.resetVisemeState("interrupted");
     this.writeVisemeMorphs(null); // release the shape being held
+  }
+
+  /** Start rendering and lip-sync for a visible avatar. Audio is never routed through it. */
+  async activate(): Promise<void> {
+    const head = this.head;
+    if (!head || !this._ready || this.disposed) return;
+    head.start();
+    await this.startStream({ silent: true });
+  }
+
+  /** Stop all rendering and lip-sync work (rAF, WebGL, audio graph) while the avatar is not on screen. */
+  deactivate(): void {
+    this.stopStream();
+    this.head?.stop();
   }
 
   /** Leave streaming mode (keeps the avatar mounted and idle). */

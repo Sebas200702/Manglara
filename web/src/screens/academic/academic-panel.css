@@ -47,3 +47,29 @@
 .academic-footnote .academic-help summary { color: #1d436f; font-weight: 600; }
 .academic-footnote .academic-help p { text-align: left; }
 @media (prefers-reduced-motion: reduce) { .is-lesson-panel * { animation: none !important; transition: none !important; } }
+/* Llamada de voz */
+.is-lesson-panel.is-call .academic-workspace { background: #f1f4ec; justify-content: center; align-items: center; }
+.is-lesson-panel.is-call .academic-stage {
+  position: relative; left: auto; flex: none; margin-top: 24px; border: 5px solid #ffab4d; background: #dde8b7; overflow: visible;
+}
+.is-lesson-panel.is-call .academic-stage::after { display: none; }
+.is-lesson-panel.is-call .academic-avatar { overflow: hidden; border-radius: 50%; }
+.is-lesson-panel.is-call .academic-stage::before {
+  content: ""; position: absolute; inset: -12px; border-radius: 50%; border: 2px solid #ffab4d; opacity: 0; pointer-events: none;
+}
+.is-lesson-panel.is-call:has(.academic-avatar.is-speaking) .academic-stage::before { animation: academic-pulse 1.6s ease-out infinite; }
+@keyframes academic-pulse { from { transform: scale(0.92); opacity: 0.6; } to { transform: scale(1.15); opacity: 0; } }
+.academic-call { flex: 0 1 auto; align-items: center; justify-content: flex-start; gap: 16px; padding: 18px 24px 24px; text-align: center; background: transparent; width: 100%; }
+.academic-call-wave { display: flex; gap: 5px; align-items: center; height: 28px; }
+.academic-call-wave i { display: block; width: 5px; height: 8px; border-radius: 3px; background: #667d16; }
+.academic-call-wave.is-speaking i { animation: academic-wave 1s ease-in-out infinite; }
+.academic-call-wave i:nth-child(2) { animation-delay: 0.1s; } .academic-call-wave i:nth-child(3) { animation-delay: 0.2s; }
+.academic-call-wave i:nth-child(4) { animation-delay: 0.3s; } .academic-call-wave i:nth-child(5) { animation-delay: 0.4s; }
+@keyframes academic-wave { 0%, 100% { height: 8px; } 50% { height: 28px; } }
+.academic-call-caption { margin: 0; max-width: 300px; font-size: 16px; line-height: 1.5; color: #14293f; overflow-wrap: anywhere; }
+.academic-call-controls { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+.academic-call-controls button { min-height: 48px; padding: 0 20px; border-radius: 999px; font-size: 15px; font-weight: 700; }
+.academic-call-mute { background: #fff; border: 1px solid #878d7f; color: #14293f; }
+.academic-call-end { background: #14293f; color: #fff; }
+.academic-call-link, .academic-call-bar button { min-height: 44px; padding: 0 12px; background: transparent; color: #1d436f; font-size: 14px; font-weight: 600; text-decoration: underline; }
+.academic-call-bar { display: flex; justify-content: space-between; padding: 4px 8px 0; border-bottom: 1px solid #e5e9dd; }

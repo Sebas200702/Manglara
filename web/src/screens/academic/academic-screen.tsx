@@ -13,7 +13,7 @@ export const AcademicScreen = () => {
   const tutor = useAcademicTutor();
   const input = useRef<HTMLInputElement | null>(null);
   return (
-    <main className={`academic-studio${tutor.panelLayout ? " is-lesson-panel" : ""}`}>
+    <main className={`academic-studio${tutor.panelLayout ? " is-lesson-panel" : ""}${tutor.callActive && !tutor.showTranscript ? " is-call" : ""}`}>
       {tutor.panelLayout && <h1 className="sr-only">{tutor.academic?.lessonTitle ?? "Manglara"}</h1>}
       <header hidden={tutor.panelLayout} className="academic-studio-header">
         <div className="academic-studio-title">
@@ -36,7 +36,7 @@ export const AcademicScreen = () => {
       <div className="academic-workspace">
         <section aria-label="Avatar Manglara" className="academic-stage">
           {tutor.panelLayout ? null : <MangroveVideo />}
-          <div className="academic-avatar">
+          <div className={`academic-avatar${tutor.speaking ? " is-speaking" : ""}`}>
             <Avatar
               state={
                 tutor.speaking

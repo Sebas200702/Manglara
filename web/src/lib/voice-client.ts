@@ -475,7 +475,7 @@ export class VoiceClient {
     }
 
     this.micCtx = new AudioContext({ sampleRate: 16000 });
-    if (!this.playbackCtx) {
+    if (!this.playbackCtx || this.playbackCtx.state === "closed") {
       this.playbackCtx = new AudioContext({ sampleRate: 24000 });
       this.playbackQueue = new AudioPlaybackQueue(this.playbackCtx);
     }
@@ -521,6 +521,16 @@ export class VoiceClient {
     };
 
     if (camera) this.startVideo(stream);
+  }
+
+  /** Ends microphone capture but keeps the session and playback alive (call back to text). */
+  stopMic(): void {
+    this.micStream?.getTracks().forEach((t) => t.stop());
+    this.micStream = null;
+    void this.micCtx?.close();
+    this.micCtx = null;
+    this.micEnabled = true;
+    this.micSuppressed = false;
   }
 
   setMicEnabled(enabled: boolean): void {

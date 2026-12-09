@@ -1,6 +1,7 @@
 import { ArrowUp, BookOpen, Lightbulb, Mic, Sparkles, Volume2 } from "lucide-react";
 import { useState } from "react";
 import { academicSuggestions, type SuggestionId } from "./academic-suggestions";
+import { AcademicCallView } from "./academic-call-view";
 import type { AcademicTutor } from "./use-academic-tutor";
 
 const ICONS = { read: Volume2, summary: Sparkles, example: Lightbulb } as const;
@@ -14,8 +15,15 @@ export const AcademicPanelView = ({ tutor }: { tutor: AcademicTutor }) => {
     if (id === "read") tutor.requestRead();
     else tutor.ask(label);
   };
+  if (tutor.callActive && !tutor.showTranscript) return <AcademicCallView tutor={tutor} />;
   return (
     <section aria-label="Conversación" className="academic-conversation academic-panel-conversation">
+      {tutor.callActive && (
+        <div className="academic-call-bar">
+          <button type="button" onClick={() => tutor.setShowTranscript(false)}>Volver a la llamada</button>
+          <button type="button" onClick={tutor.endCall}>Terminar llamada</button>
+        </div>
+      )}
       <p className="academic-context-pill">
         <BookOpen size={14} aria-hidden="true" />
         <span>Leyendo:</span>
@@ -67,8 +75,8 @@ export const AcademicPanelView = ({ tutor }: { tutor: AcademicTutor }) => {
             type="button"
             className="academic-mic"
             aria-label="Hablar con Manglara"
-            disabled={!tutor.academic || tutor.connecting}
-            onClick={() => { void tutor.start(true); }}
+            disabled={!tutor.academic || tutor.connecting || tutor.callActive}
+            onClick={() => { void tutor.startCall(); }}
           >
             <Mic size={20} aria-hidden="true" />
           </button>

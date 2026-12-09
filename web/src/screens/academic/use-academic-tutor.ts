@@ -27,6 +27,11 @@ export const useAcademicTutor = () => {
   const [speaking, setSpeaking] = useState(false)
   const [panelLayout, setPanelLayout] = useState(false)
   const [readable, setReadable] = useState(false)
+  const [callActive, setCallActive] = useState(false)
+  const [muted, setMuted] = useState(false)
+  const [showTranscript, setShowTranscript] = useState(false)
+  const [caption, setCaption] = useState('')
+  const freshTurn = useRef(true)
   const pendingQuestion = useRef<string | null>(null)
   const [connecting, setConnecting] = useState(false)
   const [responding, setResponding] = useState(false)
@@ -52,6 +57,9 @@ export const useAcademicTutor = () => {
     setSpeaking(false)
     setConnecting(false)
     setResponding(false)
+    setCallActive(false)
+    setMuted(false)
+    setShowTranscript(false)
   }, [])
 
   useEffect(() => {
@@ -139,9 +147,15 @@ export const useAcademicTutor = () => {
           if (last?.role === role) return [...items.slice(0, -1), { ...last, text: (last.text + text).slice(-20000) }]
           return [...items.slice(-99), { role, text }]
         })
-        if (role === 'model') avatar.current?.feedTranscript(text)
+        if (role === 'model') {
+          avatar.current?.feedTranscript(text)
+          const fresh = freshTurn.current
+          freshTurn.current = false
+          setCaption((current) => ((fresh ? '' : current) + text).slice(-400))
+        }
       },
       onTurnComplete: () => {
+        freshTurn.current = true
         avatar.current?.notifyEnd()
         clearTimeout(responseTimer.current)
         awaiting.current = false
@@ -176,6 +190,7 @@ export const useAcademicTutor = () => {
       if (voice) {
         await connection.startMic({ camera: false })
         if (!active.current) { connection.disconnect(); return }
+        setCallActive(true)
       }
       heartbeat.current = setInterval(() => connection.sendHeartbeat(), 10000)
     } catch {
@@ -203,10 +218,33 @@ export const useAcademicTutor = () => {
     void start(false)
     return true
   }
+  /** Inicia la llamada de voz: reutiliza la sesión de texto abierta o crea una nueva. */
+  const startCall = async () => {
+    if (callActive) return
+    if (!connected || !client.current) return start(true)
+    try {
+      await client.current.startMic({ camera: false })
+      setCaption('')
+      setCallActive(true)
+    } catch {
+      setError('No se pudo activar el micrófono. Revisa permisos de audio o sigue por texto.')
+    }
+  }
+  /** Termina solo la voz: el panel y la sesión de texto siguen abiertos. */
+  const endCall = () => {
+    client.current?.stopMic()
+    setCallActive(false)
+    setMuted(false)
+    setShowTranscript(false)
+  }
+  const toggleMute = () => {
+    client.current?.setMicEnabled(muted)
+    setMuted(!muted)
+  }
   const requestRead = () => frame.current?.readRequest()
   const close = () => { stop(); frame.current?.close() }
   const canStart = Boolean(academic && (avatarReady || avatarError) && !connected && !connecting)
-  return { container, conversation, academic, error, avatarError, avatarReady, canStart, panelLayout, connected, speaking, connecting, responding, hasResponse, messages, readable, start, close, stop, send, ask, requestRead }
+  return { container, conversation, academic, error, avatarError, avatarReady, canStart, panelLayout, connected, speaking, connecting, responding, hasResponse, messages, readable, callActive, muted, caption, showTranscript, setShowTranscript, startCall, endCall, toggleMute, start, close, stop, send, ask, requestRead }
 }
 
 export type AcademicTutor = ReturnType<typeof useAcademicTutor>

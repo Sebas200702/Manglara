@@ -5,6 +5,8 @@ from fastapi import FastAPI
 from academic.routes import router as http_router
 from academic.socket import router as socket_router
 
+# Sin esto los logger.warning/exception de la app no llegan a los logs del contenedor.
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 # Cliente compartido registra transcripciones a INFO en modo evento. Este proceso
 # académico las excluye; el otro servidor conserva comportamiento independiente.
 logging.getLogger("gemini_client").setLevel(logging.WARNING)

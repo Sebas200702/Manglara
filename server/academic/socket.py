@@ -192,7 +192,7 @@ async def voice(ws: WebSocket):
             except Exception:
                 pass
     except Exception:
-        logger.warning("Academic connection failed: %s", stage)
+        logger.exception("Academic connection failed: %s", stage)
         if accepted:
             try:
                 await ws.send_json({"type": "error", "message": "Tutoría no disponible. Código: " + stage})

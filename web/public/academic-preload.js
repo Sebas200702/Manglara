@@ -1,7 +1,7 @@
 // Academic tutor: start the 3D character download in parallel with the app bundle (same attributes as
 // preloadAvatar() in src/components/app-shell, which skips when this link already exists).
 if (location.pathname.indexOf("/academic") === 0) {
-  var assets = [["fetch", "/custom_avatar.glb", "avatar"], ["image", "/manglara-poster.webp", "poster"]];
+  var assets = [["fetch", "/custom_avatar.glb", "avatar"], ["image", "/manglara-poster.webp", "poster"], ["image", "/mangrove-still.webp", "backdrop"]];
   for (var i = 0; i < assets.length; i++) {
     var link = document.createElement("link");
     link.rel = "preload";

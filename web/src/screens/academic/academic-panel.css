@@ -5,7 +5,7 @@
 .is-lesson-panel .academic-stage {
   --stage-h: clamp(190px, 30dvh, 270px);
   display: block; position: relative; flex: 0 1 var(--stage-h); height: var(--stage-h); min-height: 120px; margin: 12px 16px 0;
-  border: 1px solid #e5e9dd; border-radius: 20px; background: linear-gradient(#dde8b7, #f1f4ec); overflow: hidden;
+  border: 1px solid #e5e9dd; border-radius: 20px; background: #3d5a2c url(/mangrove-still.webp) center / cover no-repeat; overflow: hidden; isolation: isolate;
   pointer-events: none; transition: height 0.25s ease, box-shadow 0.2s ease;
 }
 .is-lesson-panel.is-stage-call .academic-stage { --stage-h: clamp(230px, 38dvh, 340px); }
@@ -13,7 +13,8 @@
 /* While reading, the player is the secondary surface: hide the suggestions so the composer stays reachable. */
 .is-lesson-panel.is-stage-reading .academic-context-pill, .is-lesson-panel.is-stage-reading .academic-empty { display: none; }
 @media (max-height: 860px) { .academic-stage-controls .academic-player-hint { display: none; } .academic-stage-controls .academic-player { padding: 10px 12px; gap: 8px; } }
-.is-lesson-panel .academic-stage::after { display: none; }
+/* Static mangrove still (video stays off in the panel); soft bottom shade grounds the character. */
+.is-lesson-panel .academic-stage::after { content: ""; position: absolute; inset: 55% 0 0; background: linear-gradient(transparent, rgba(20, 41, 31, 0.32)); pointer-events: none; z-index: 0; }
 .is-lesson-panel .academic-stage:has(.academic-avatar.is-speaking) { box-shadow: inset 0 0 0 3px #ffab4d; }
 .academic-stage-poster { position: absolute; inset: 0; z-index: 0; display: grid; place-items: end center; transition: opacity 0.4s ease; }
 .academic-stage-poster img { height: 118%; width: auto; max-width: none; object-fit: contain; object-position: center top; margin-bottom: -4%; }

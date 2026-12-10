@@ -8,8 +8,9 @@ from db import get_document_chunks, list_documents, update_document_digest
 
 logger = logging.getLogger(__name__)
 
-# Digests get preloaded into the Live session's system prompt, so the total
-# budget matters more than per-document size: keep it a few thousand tokens.
+# Digests get preloaded into the Live session's system prompt, and Gemini Live
+# bills that prompt on every turn, so the total budget matters more than
+# per-document size. Tunable via VOICE_PRELOAD_CHARS (config.py).
 MAX_SOURCE_CHARS = 250_000
 MAX_KNOWLEDGE_CHARS = VOICE_PRELOAD_CHARS
 
@@ -119,12 +120,14 @@ async def build_knowledge_context(doc_ids: list[str]) -> str:
         return ""
     docs = await list_documents()
     by_id = {d["id"]: d for d in docs}
+    # The curriculum cartillas are the core of Manglara's knowledge: they get
+    # the preload budget first; complementary documents fill what is left.
+    ordered = [by_id[i] for i in doc_ids if i in by_id]
+    ordered.sort(key=lambda d: d["name"] not in CURRENT_SOURCES)
     parts: list[str] = []
+    retrieval_only: list[str] = []
     total = 0
-    for doc_id in doc_ids:
-        doc = by_id.get(doc_id)
-        if not doc:
-            continue
+    for doc in ordered:
         digest = (doc.get("digest") or "").strip()
         if not digest:
             logger.warning(
@@ -132,16 +135,25 @@ async def build_knowledge_context(doc_ids: list[str]) -> str:
                 "only retrieval will cover it",
                 doc["name"],
             )
+            retrieval_only.append(doc["name"])
             continue
         entry = f"### {doc['name']}\n{digest}"
         if total + len(entry) > MAX_KNOWLEDGE_CHARS:
-            logger.warning(
-                "[digest] knowledge budget (%d chars) exceeded; skipping '%s' "
-                "from the preload",
+            logger.info(
+                "[digest] preload budget (%d chars) full; '%s' stays retrieval-only",
                 MAX_KNOWLEDGE_CHARS,
                 doc["name"],
             )
+            retrieval_only.append(doc["name"])
             continue
         parts.append(entry)
         total += len(entry)
+    if retrieval_only:
+        # Name what is not preloaded so the model knows it exists and that the
+        # retrieved context (not a refusal) is where its detail comes from.
+        parts.append(
+            "### Otros documentos de tu base (sin digesto precargado)\n"
+            "Su detalle te llega como contexto recuperado cuando la pregunta lo "
+            "necesita: " + "; ".join(retrieval_only) + "."
+        )
     return "\n\n".join(parts)

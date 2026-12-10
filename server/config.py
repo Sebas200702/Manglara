@@ -20,20 +20,37 @@ def _require(name: str) -> str:
 
 
 GEMINI_API_KEY = _require("GEMINI_API_KEY")
-GEMINI_LIVE_MODEL = os.getenv(
-    "GEMINI_LIVE_MODEL", "models/gemini-3.1-flash-live-preview"
-)
 GEMINI_DIGEST_MODEL = os.getenv("GEMINI_DIGEST_MODEL", "models/gemini-3.5-flash")
-GEMINI_VOICE_NAME = os.getenv("GEMINI_VOICE_NAME", "Zephyr")
-# Sampling temperature of the Live model. Unset = the API default (no value
-# sent). PR #14 suggested 0.4 so answers stick to the prompt and the cartillas
-# instead of improvising facts.
-GEMINI_TEMPERATURE = (
-    float(os.environ["GEMINI_TEMPERATURE"])
-    if os.getenv("GEMINI_TEMPERATURE", "").strip()
-    else None
+# Gemini Live tunables shared with the academic tutor image (which ships
+# gemini_client.py but not this module): defined there, re-exported here.
+from gemini_client import (  # noqa: E402,F401
+    GEMINI_LIVE_MODEL,
+    GEMINI_MEDIA_RESOLUTION,
+    GEMINI_TEMPERATURE,
+    GEMINI_VOICE_NAME,
+    LIVE_COMPRESSION_TARGET_TOKENS,
+    LIVE_COMPRESSION_TRIGGER_TOKENS,
+    live_compression_config,
 )
 PORT = int(os.getenv("PORT", "8000"))
+
+# --- Costo de la sesión Live -----------------------------------------------
+# Gemini Live cobra TODO el contexto (instrucción de sistema + historial) en
+# cada turno, así que el costo crece con el tamaño del contexto, no solo con los
+# minutos de voz. Tres palancas, todas ajustables por entorno:
+#
+# 1. Compresión de ventana deslizante: ver LIVE_COMPRESSION_* en gemini_client.py
+#    (allí viven para que la imagen académica, que no incluye config.py, las comparta).
+# 2. Conocimiento precargado en la instrucción de sistema: ver VOICE_PRELOAD_CHARS
+#    (más abajo, caracteres de digest).
+#    36.000 cubre todas las cartillas del currículo (módulos + introducción,
+#    ~34.700 chars); los documentos complementarios (informes, webinars) se
+#    anuncian por nombre y se recuperan por búsqueda (RAG). Bajarlo a 24.000
+#    deja la introducción también en RAG y ahorra ~2.700 tokens por turno.
+# 3. Contexto recuperado por turno (RAG): tope de caracteres y sin repetir los
+#    pasajes que ya se inyectaron hace poco en la misma conversación.
+RAG_MAX_CHARS = int(os.getenv("RAG_MAX_CHARS", "2800"))
+
 
 # Orígenes extra del frontend con permiso CORS (coma-separados), p. ej. la web
 # desplegada: la pantalla de reuniones llama a la API REST del backend.
@@ -72,10 +89,7 @@ VOICE_MAX_SESSION_MIN = float(os.getenv("VOICE_MAX_SESSION_MIN", "0"))
 VOICE_VAD_SILENCE_MS = int(os.getenv("VOICE_VAD_SILENCE_MS", "") or "0")
 # Conocimiento precargado en el system prompt de cada sesión (caracteres).
 # Menos = conexión más barata; la recuperación (RAG) sigue cubriendo el resto.
-VOICE_PRELOAD_CHARS = int(os.getenv("VOICE_PRELOAD_CHARS", "60000"))
-# Resolución con la que Gemini tokeniza los frames de la cámara. LOW cuesta
-# ~4 veces menos por frame. Vacío = la del modelo.
-GEMINI_MEDIA_RESOLUTION = os.getenv("GEMINI_MEDIA_RESOLUTION", "MEDIA_RESOLUTION_LOW")
+VOICE_PRELOAD_CHARS = int(os.getenv("VOICE_PRELOAD_CHARS", "36000"))
 # Registrar transcripciones de la voz pública en los logs (datos personales).
 LOG_TRANSCRIPTS = _flag("LOG_TRANSCRIPTS", "true")
 # API del bot de reuniones (/meetings, /api/meetings, /ws/meetings). Exige la

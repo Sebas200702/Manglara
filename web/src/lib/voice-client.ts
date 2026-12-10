@@ -27,6 +27,8 @@ export interface VoiceClientCallbacks {
   onInterrupted?: () => void;
   onSpeakingChange?: (speaking: boolean) => void;
   onSessionReady?: () => void;
+  /** Academic review pending: no text or voice is shown until it completes. */
+  onResponsePending?: () => void;
   /** The server ended the call on purpose (idle / max duration). */
   onSessionEnded?: (message: string) => void;
   onError?: (message: string) => void;
@@ -188,6 +190,10 @@ export class VoiceClient {
   private cameraEnabled = true;
   private callbacks: VoiceClientCallbacks;
   private audioChunkSink: ((pcm: ArrayBuffer) => void) | null = null;
+  /** Receives a COPY of every audio chunk (for lip-sync); playback never depends on it. */
+  private audioTap: ((pcm: ArrayBuffer, delayMs: number) => void) | null = null;
+  /** While true incoming audio is dropped and playback is flushed (reading paused, learner asking). */
+  private playbackSilenced = false;
 
   /**
    * True while a call is live (started and not yet hung up). Gates auto-reconnect:
@@ -211,8 +217,34 @@ export class VoiceClient {
   /** How long to wait for the server's `session_ready` before giving up. */
   private readonly sessionReadyTimeoutMs = 20000;
 
-  constructor(callbacks: VoiceClientCallbacks = {}) {
+  /**
+   * `endpoint` overrides the default voice WebSocket URL (the academic tutor
+   * connects through its own gateway path). A custom endpoint is a one-shot
+   * session, so an unexpected drop ends the call instead of auto-reconnecting.
+   */
+  constructor(callbacks: VoiceClientCallbacks = {}, private readonly endpoint?: string) {
     this.callbacks = callbacks;
+  }
+
+  /** Enables speaker playback only (text answers), without requesting capture. */
+  async startPlayback(): Promise<void> {
+    if (!this.playbackCtx) {
+      this.playbackCtx = new AudioContext({ sampleRate: 24000 });
+      this.playbackQueue = new AudioPlaybackQueue(this.playbackCtx);
+    }
+    await this.playbackCtx.resume();
+  }
+
+  /** Ask as TEXT: the model answers out loud with no microphone. */
+  sendText(text: string): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify({ type: "text", data: text }));
+    return true;
+  }
+
+  /** Keeps an academic session alive without sending audio or identity. */
+  sendHeartbeat(): void {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: "ping" }));
   }
 
   /**
@@ -223,6 +255,20 @@ export class VoiceClient {
    */
   setAudioChunkSink(sink: ((pcm: ArrayBuffer) => void) | null): void {
     this.audioChunkSink = sink;
+  }
+
+  /**
+   * Gives an observer (the avatar) a copy of every assistant chunk plus the delay in ms until it is heard.
+   * Audio is always played by the built-in queue; the tap can come and go without affecting it.
+   */
+  setAudioTap(tap: ((pcm: ArrayBuffer, delayMs: number) => void) | null): void {
+    this.audioTap = tap;
+  }
+
+  /** Drops queued audio and ignores new chunks until switched off again. */
+  setPlaybackSilenced(silenced: boolean): void {
+    this.playbackSilenced = silenced;
+    if (silenced) this.playbackQueue?.stop();
   }
 
   get isConnected(): boolean {
@@ -263,7 +309,7 @@ export class VoiceClient {
     if (!this.reconnecting) this.callbacks.onConnectionChange?.("connecting");
 
     return new Promise((resolve, reject) => {
-      const ws = new WebSocket(wsUrl());
+      const ws = new WebSocket(this.endpoint ?? wsUrl());
       let settled = false;
 
       const fail = (error: CallError) => {
@@ -330,7 +376,7 @@ export class VoiceClient {
           fail(new CallError(CALL_ERROR_MESSAGES.network));
           return;
         }
-        if (this.intentionalClose || !this.active) {
+        if (this.intentionalClose || !this.active || this.endpoint) {
           this.callbacks.onConnectionChange?.("disconnected");
           return;
         }
@@ -397,10 +443,11 @@ export class VoiceClient {
         }
         if (this.audioChunkSink) {
           this.audioChunkSink(base64ToArrayBuffer(msg.data));
-        } else {
-          this.playbackQueue?.enqueue(msg.data, (speaking) =>
+        } else if (!this.playbackSilenced) {
+          const delaySeconds = this.playbackQueue?.enqueue(msg.data, (speaking) =>
             this.callbacks.onSpeakingChange?.(speaking)
           );
+          this.audioTap?.(base64ToArrayBuffer(msg.data), (delaySeconds ?? 0) * 1000);
         }
         break;
       case "transcript":
@@ -413,6 +460,9 @@ export class VoiceClient {
         // Drop the audio we were sent ahead of playback - Gemini abandoned it.
         this.playbackQueue?.stop();
         this.callbacks.onInterrupted?.();
+        break;
+      case "response_pending":
+        this.callbacks.onResponsePending?.();
         break;
       case "session_ready":
         this.reconnectAttempts = 0;
@@ -430,7 +480,15 @@ export class VoiceClient {
     }
   }
 
-  async startMic(): Promise<void> {
+  /** Academia: reads one lesson fragment aloud verbatim (server validates it against the page source). */
+  sendRead(text: string, pace: "slow" | "normal" | "fast", next?: string): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    // `next` (optional) lets the server synthesize the following paragraph while this one plays.
+    this.ws.send(JSON.stringify(next ? { type: "read", text, pace, next } : { type: "read", text, pace }));
+    return true;
+  }
+
+  async startMic({ camera = true }: { camera?: boolean } = {}): Promise<void> {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw new CallError(CALL_ERROR_MESSAGES.network);
     }
@@ -444,8 +502,10 @@ export class VoiceClient {
     }
 
     this.micCtx = new AudioContext({ sampleRate: 16000 });
-    this.playbackCtx = new AudioContext({ sampleRate: 24000 });
-    this.playbackQueue = new AudioPlaybackQueue(this.playbackCtx);
+    if (!this.playbackCtx || this.playbackCtx.state === "closed") {
+      this.playbackCtx = new AudioContext({ sampleRate: 24000 });
+      this.playbackQueue = new AudioPlaybackQueue(this.playbackCtx);
+    }
 
     await this.playbackCtx.resume();
     await this.micCtx.resume();
@@ -456,9 +516,13 @@ export class VoiceClient {
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new CallError(CALL_ERROR_MESSAGES.mediaUnsupported);
     }
-    const stream = await requestCallMedia((constraints) =>
-      navigator.mediaDevices.getUserMedia(constraints)
-    );
+    const stream = camera
+      ? await requestCallMedia((constraints) =>
+          navigator.mediaDevices.getUserMedia(constraints)
+        )
+      : await navigator.mediaDevices.getUserMedia({ audio: AUDIO_CONSTRAINTS }).catch((err) => {
+          throw new CallError(describeMediaError(err));
+        });
 
     this.micStream = stream;
 
@@ -483,7 +547,17 @@ export class VoiceClient {
       this.ws.send(JSON.stringify(payload));
     };
 
-    this.startVideo(stream);
+    if (camera) this.startVideo(stream);
+  }
+
+  /** Ends microphone capture but keeps the session and playback alive (call back to text). */
+  stopMic(): void {
+    this.micStream?.getTracks().forEach((t) => t.stop());
+    this.micStream = null;
+    void this.micCtx?.close();
+    this.micCtx = null;
+    this.micEnabled = true;
+    this.micSuppressed = false;
   }
 
   setMicEnabled(enabled: boolean): void {

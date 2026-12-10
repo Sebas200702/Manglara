@@ -9,6 +9,8 @@ import * as THREE from "three";
 import { LipsyncEn } from "@met4citizen/talkinghead/modules/lipsync-en.mjs";
 import { spanishTextToUnits, unitsDuration } from "./lipsync-es";
 import { VisemeDriver } from "./viseme-driver";
+import { guardAudioContext, isContextUsable } from "./audio-context-guard";
+import { LazyStreamGate } from "./lazy-stream-gate";
 import { blendLipShapes } from "./lip-shapes";
 import type { LipShape } from "./lip-shapes";
 
@@ -142,6 +144,10 @@ export interface AvatarControllerOptions {
   fps?: number;
   /** Render at the node's CSS size whatever the devicePixelRatio (video capture). */
   ignoreDevicePixelRatio?: boolean;
+  /** Cap the canvas pixel ratio (small docked stages gain nothing from a high-DPI buffer). */
+  maxPixelRatio?: number;
+  /** Camera distance of the "upper" framing (default 1.5; wide, short stages need more room around the head). */
+  cameraDistance?: number;
 }
 
 /**
@@ -253,6 +259,21 @@ export class AvatarController {
   /** Called with the WebGL canvas right after each render (see onFrameRendered). */
   private frameListeners = new Set<(canvas: HTMLCanvasElement) => void>();
 
+  /** In-flight `startStream`, so concurrent callers share one start. */
+  private startPromise: Promise<void> | null = null;
+  /** Lazily starts the analysis graph on the first audio/text of a visible avatar. */
+  private readonly gate = new LazyStreamGate<{ pcm?: ArrayBuffer; text?: string }>(
+    async () => {
+      await this.startStream({ silent: true });
+      // Deactivated while the graph was starting: do not leave it running.
+      if (!this.gate.isActive) this.stopStream();
+    },
+    (item) => {
+      if (item.pcm) this.feedAudioNow(item.pcm);
+      else if (item.text !== undefined) this.feedTranscriptNow(item.text);
+    }
+  );
+
   constructor(
     private node: HTMLElement,
     private callbacks: AvatarControllerCallbacks = {},
@@ -288,9 +309,12 @@ export class AvatarController {
       // TalkingHead multiplies this by devicePixelRatio.
       modelPixelRatio: this.options.ignoreDevicePixelRatio
         ? 1 / (window.devicePixelRatio || 1)
-        : 1,
+        : this.options.maxPixelRatio
+          ? Math.min(1, this.options.maxPixelRatio / (window.devicePixelRatio || 1))
+          : 1,
     });
     this.head = head;
+    this.alignAudioGraph(head);
     this.hookRenderer(head);
     // Register the statically-bundled lip-sync processor (see import note). This
     // replaces TalkingHead's dynamic-import path so it works in the prod bundle.
@@ -306,7 +330,7 @@ export class AvatarController {
       if (this.disposed) return; // disposed mid-load → dispose() handles teardown
       // Framing tuned for the Manglara character (big afro): "head" view
       // crops her — "upper" + extra distance shows hair and shoulders.
-      head.setView("upper", { cameraDistance: 1.5, cameraY: 0.5 });
+      head.setView("upper", { cameraDistance: this.options.cameraDistance ?? 1.5, cameraY: 0.5 });
       this.registerBodyLanguage(head);
       this.setupMouthSprite(head);
       // Single per-frame hook, wired before any streaming starts so the mouth
@@ -364,10 +388,34 @@ export class AvatarController {
   private timeData: Uint8Array | null = null;
 
   /** Enter streaming mode and wire HeadAudio. Idempotent across calls. */
-  async startStream(): Promise<void> {
+  startStream(options: { silent?: boolean } = {}): Promise<void> {
+    if (this.startPromise) return this.startPromise;
+    const run = this.startStreamNow(options).finally(() => {
+      if (this.startPromise === run) this.startPromise = null;
+    });
+    this.startPromise = run;
+    return run;
+  }
+
+  /**
+   * Make the context run at the PCM sample rate before anything resumes it, so
+   * `streamStart` never has to close and recreate it under a pending resume().
+   */
+  private alignAudioGraph(head: TalkingHead): void {
+    try {
+      if (head.audioCtx.sampleRate !== GEMINI_SAMPLE_RATE) {
+        (head as unknown as { initAudioGraph(rate: number): void }).initAudioGraph(GEMINI_SAMPLE_RATE);
+      }
+    } catch (err) {
+      console.warn("[lipsync] could not align the audio graph:", err);
+    }
+    guardAudioContext(head.audioCtx);
+  }
+
+  private async startStreamNow(options: { silent?: boolean } = {}): Promise<void> {
     const head = this.head;
     console.log("[headaudio] startStream called; head?", !!head, "streaming?", this.streaming);
-    if (!head || this.streaming) return;
+    if (!head || this.streaming || this.disposed) return;
 
     // Carry the tempo measured in earlier sessions in, so the very first turn of a
     // call is already calibrated instead of running on the duration table's guess.
@@ -404,8 +452,21 @@ export class AvatarController {
       null, // onSubtitles: Gemini's transcript goes to feedTranscript instead
       (m) => this.onPlaybackMetrics(m)
     );
+    guardAudioContext(head.audioCtx);
+    if (this.disposed || !isContextUsable(head.audioCtx)) {
+      try { head.streamStop(); } catch { /* ignore */ }
+      return;
+    }
     this.streaming = true;
     this.resetVisemeState("startStream");
+    if (options.silent) {
+      // The voice is played elsewhere: keep this graph silent (analyser and HeadAudio taps stay connected).
+      try {
+        head.audioStreamGainNode.disconnect(head.audioReverbNode);
+      } catch {
+        // already disconnected
+      }
+    }
 
     // AFTER streamStart: it recreates the AudioContext when the requested sample
     // rate differs from the current one, so reading latency earlier would measure a
@@ -413,7 +474,7 @@ export class AvatarController {
     this.measureOutputLatency(head);
 
     // Wire WebAudio AnalyserNode directly to the playback audio bus for zero-latency lip sync
-    if (head.audioStreamGainNode) {
+    if (head.audioStreamGainNode && isContextUsable(head.audioCtx)) {
       try {
         const analyser = head.audioCtx.createAnalyser();
         analyser.fftSize = 256;
@@ -555,7 +616,15 @@ export class AvatarController {
 
   /** Feed one chunk of assistant PCM (24 kHz, 16-bit LE) for playback + lip-sync. */
   feedAudio(pcm: ArrayBuffer): void {
-    if (!this.head || !this.streaming) return;
+    if (this.gate.isActive && !this.streaming) {
+      this.gate.push({ pcm });
+      return;
+    }
+    this.feedAudioNow(pcm);
+  }
+
+  private feedAudioNow(pcm: ArrayBuffer): void {
+    if (!this.head || !this.streaming || !isContextUsable(this.head.audioCtx)) return;
     this.turnEnded = false; // fresh audio: this turn is still going
     // MEASURE FIRST. `streamAudio` posts the ArrayBuffer to the worklet with a
     // transfer list (talkinghead.mjs: `postMessage(message, [message.data])`),
@@ -583,6 +652,14 @@ export class AvatarController {
    * passed only as an upper bound; see viseme-driver.
    */
   feedTranscript(text: string): void {
+    if (this.gate.isActive && !this.streaming) {
+      this.gate.push({ text });
+      return;
+    }
+    this.feedTranscriptNow(text);
+  }
+
+  private feedTranscriptNow(text: string): void {
     if (!this.head || !this.streaming) return;
     const units = spanishTextToUnits(text);
     if (!units.length) return;
@@ -886,10 +963,27 @@ export class AvatarController {
     this.writeVisemeMorphs(null); // release the shape being held
   }
 
+  /** Start rendering and lip-sync for a visible avatar. Audio is never routed through it. */
+  async activate(): Promise<void> {
+    const head = this.head;
+    if (!head || !this._ready || this.disposed) return;
+    head.start();
+    // The analysis graph is created lazily by the first audio/text chunk (see `gate`).
+    this.gate.activate();
+  }
+
+  /** Stop all rendering and lip-sync work (rAF, WebGL, audio graph) while the avatar is not on screen. */
+  deactivate(): void {
+    this.gate.deactivate();
+    this.stopStream();
+    this.head?.stop();
+  }
+
   /** Leave streaming mode (keeps the avatar mounted and idle). */
   stopStream(): void {
     if (!this.streaming) return;
-    this.head?.streamStop();
+    this.gate.reset();
+    try { this.head?.streamStop(); } catch { /* context already gone */ }
     this.streaming = false;
     this.resetVisemeState("stopStream");
     this.textVisemesActive = false;
@@ -1029,6 +1123,7 @@ export class AvatarController {
 
   dispose(): void {
     this.disposed = true;
+    this.gate.deactivate();
     this.frameListeners.clear();
     this.stopBodyLanguage();
     this.stopStream();
@@ -1271,13 +1366,14 @@ export class AvatarController {
 
   /** One-time HeadAudio setup: worklet + model + tap the streaming audio bus. */
   private async setupHeadAudio(head: TalkingHead): Promise<void> {
-    if (this.headAudioReady) return;
+    if (this.headAudioReady || !isContextUsable(head.audioCtx)) return;
     try {
       const log = (...a: unknown[]) => console.log("[headaudio]", ...a);
       log("setup start; ctx.sampleRate =", head.audioCtx.sampleRate);
 
       await head.audioCtx.audioWorklet.addModule(`${HEADAUDIO_BASE}/headworklet.min.mjs`);
       log("worklet added");
+      if (this.disposed || !isContextUsable(head.audioCtx)) return;
 
       const mod = await import(/* @vite-ignore */ `${HEADAUDIO_BASE}/headaudio.min.mjs`);
       const HeadAudio = mod.HeadAudio;

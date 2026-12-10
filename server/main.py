@@ -30,7 +30,7 @@ from meeting.router import router as meeting_router, ws_router as meeting_ws_rou
 from observability import init_error_tracking
 from process_layout import layout_error, workers_from_env
 from pdf.digest import build_knowledge_context
-from pdf.retrieval import retrieve_context
+from pdf.retrieval import RecentChunks, retrieve_context
 from pdf.router import router as pdf_router
 from prompt import (
     CONTEXT_NOTE,
@@ -133,10 +133,9 @@ def _voice_live_config() -> dict:
     # the sliding window keeps one session alive (same as the meeting bot).
     # Resumption handles let the session survive Gemini's per-connection
     # duration limit: on go_away it reconnects and keeps the conversation.
-    config: dict = {
-        "context_window_compression": {"sliding_window": {}},
-        "session_resumption": {},
-    }
+    # The window itself comes from gemini_client.live_config (tunable trigger
+    # and target, shared with the academic tutor).
+    config: dict = {"session_resumption": {}}
     if VOICE_VAD_SILENCE_MS > 0:
         config["realtime_input_config"] = {
             "automatic_activity_detection": {
@@ -251,6 +250,7 @@ async def _voice_session(ws: WebSocket):
         await ws.send_json({"type": "interrupted"})
 
     rag = {"fired": False, "debounce": None}
+    recent_chunks = RecentChunks()  # no reinyectar fragmentos recientes (se cobran por turno)
     # Refuerzo del idioma: el modelo detecta el idioma de la persona (no hay
     # lista de idiomas en Python: la detecta el modelo, que es mucho mejor),
     # pero el prompt y las cartillas están en español y, con el contexto
@@ -274,7 +274,7 @@ async def _voice_session(ws: WebSocket):
             if not doc_ids:
                 return
             names = {d["id"]: d["name"] for d in active if d.get("name")}
-            context = await retrieve_context(doc_ids, text, names=names)
+            context = await retrieve_context(doc_ids, text, names=names, recent=recent_chunks)
             if context:
                 await gemini.inject_context(note + "\n\n" + context)
                 metrics.context_injected((time.monotonic() - started) * 1000, turn)

@@ -47,6 +47,11 @@ describe("describeServerError", () => {
     expect(describeServerError(busy)).toBe(busy);
   });
 
+  test("keeps the machine codes of the academic tutor so the screen can tell them apart", () => {
+    expect(describeServerError("ACADEMIC_READ_INVALID")).toBe("ACADEMIC_READ_INVALID");
+    expect(describeServerError("ACADEMIC_TURN_BUSY")).toBe("ACADEMIC_TURN_BUSY");
+  });
+
   test("hides raw upstream exception text", () => {
     expect(describeServerError("received 1011 (internal error) keepalive ping timeout")).toBe(
       CALL_ERROR_MESSAGES.serverUnavailable

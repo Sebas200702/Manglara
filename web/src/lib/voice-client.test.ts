@@ -345,3 +345,56 @@ describe("requestCallMedia", () => {
     await expect(attempt).rejects.toThrow(CALL_ERROR_MESSAGES.micDenied);
   });
 });
+
+describe("VoiceClient audio tap", () => {
+  const chunk = btoa(String.fromCharCode(...new Uint8Array(new Int16Array(480).buffer)));
+  const withQueue = (client: VoiceClient) => {
+    const queued: string[] = [];
+    let stopped = 0;
+    Object.assign(client, {
+      playbackQueue: { enqueue: (data: string) => (queued.push(data), 0.15), stop: () => stopped++ },
+    });
+    return { queued, stopped: () => stopped };
+  };
+
+  test("plays through the queue and hands the avatar a copy with the playback delay", async () => {
+    useFakeSocket();
+    const client = new VoiceClient();
+    const queue = withQueue(client);
+    const taps: Array<[number, number]> = [];
+    client.setAudioTap((pcm, delay) => taps.push([pcm.byteLength, delay]));
+    const socket = await connectLive(client);
+    socket.serverSends({ type: "audio", data: chunk });
+    expect(queue.queued).toEqual([chunk]);
+    expect(taps).toEqual([[960, 150]]);
+    client.disconnect();
+  });
+
+  test("audio still plays when no tap is set", async () => {
+    useFakeSocket();
+    const client = new VoiceClient();
+    const queue = withQueue(client);
+    const socket = await connectLive(client);
+    socket.serverSends({ type: "audio", data: chunk });
+    expect(queue.queued).toHaveLength(1);
+    client.disconnect();
+  });
+
+  test("silencing flushes playback and drops chunks until it is lifted", async () => {
+    useFakeSocket();
+    const client = new VoiceClient();
+    const queue = withQueue(client);
+    const taps: number[] = [];
+    client.setAudioTap((pcm) => taps.push(pcm.byteLength));
+    const socket = await connectLive(client);
+    client.setPlaybackSilenced(true);
+    socket.serverSends({ type: "audio", data: chunk });
+    expect(queue.stopped()).toBe(1);
+    expect(queue.queued).toHaveLength(0);
+    expect(taps).toHaveLength(0);
+    client.setPlaybackSilenced(false);
+    socket.serverSends({ type: "audio", data: chunk });
+    expect(queue.queued).toHaveLength(1);
+    client.disconnect();
+  });
+});

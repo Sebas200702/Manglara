@@ -1,23 +1,67 @@
 import asyncio
 import logging
+import os
 from typing import AsyncIterator, Callable, Any
 
 from google import genai
 from google.genai import types
 
-from config import (
-    GEMINI_API_KEY,
-    GEMINI_LIVE_MODEL,
-    GEMINI_MEDIA_RESOLUTION,
-    GEMINI_TEMPERATURE,
-    GEMINI_VOICE_NAME,
-)
 from prompt import SYSTEM_PROMPT
 
 logger = logging.getLogger(__name__)
 
+# Live tunables. They live here, not in config.py, because the academic tutor
+# image ships this file and prompt.py but not config.py (whose required Supabase
+# env would crash it). config.py re-exports them for the rest of the server.
+# Read from the environment here (config.py requires it at server start); the eval
+# key guard swaps this attribute to keep evals off the production key.
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+GEMINI_LIVE_MODEL = os.getenv("GEMINI_LIVE_MODEL", "models/gemini-3.1-flash-live-preview")
+GEMINI_VOICE_NAME = os.getenv("GEMINI_VOICE_NAME", "Zephyr")
+# Sampling temperature of the Live model. Unset = the API default (no value
+# sent). PR #14 suggested 0.4 so answers stick to the prompt and the cartillas
+# instead of improvising facts.
+GEMINI_TEMPERATURE = (
+    float(os.environ["GEMINI_TEMPERATURE"])
+    if os.getenv("GEMINI_TEMPERATURE", "").strip()
+    else None
+)
+# Resolución con la que Gemini tokeniza los frames de la cámara. LOW cuesta
+# ~4 veces menos por frame. Vacío = la del modelo.
+GEMINI_MEDIA_RESOLUTION = os.getenv("GEMINI_MEDIA_RESOLUTION", "MEDIA_RESOLUTION_LOW")
 
-def live_config(system_prompt: str | None = None, extra_config: dict | None = None) -> dict:
+# Compresión de ventana deslizante: al llegar a LIVE_COMPRESSION_TRIGGER_TOKENS
+#    el servidor descarta los turnos más viejos hasta quedar en
+#    LIVE_COMPRESSION_TARGET_TOKENS. La instrucción de sistema nunca se descarta,
+#    así que el conocimiento precargado no se pierde. 0 en el trigger la apaga.
+#    La instrucción de sistema pesa ~12k tokens (prompt ~3.7k + digestos ~8k):
+#    trigger y target deben quedar por encima de eso, o la ventana no deja
+#    espacio para el historial y comprime en cada turno. Medido en simulación:
+#    el historial crece ~1.000 tokens por turno y el target cuenta la instrucción
+#    de sistema. Con 24k/16k quedan entre ~4k y ~12k tokens de conversación
+#    (4 a 12 turnos de memoria). Bajar a 18k/14.5k ahorra ~10 % por turno pero
+#    deja solo 2 a 5 turnos de memoria: se mantiene 24k para no perder hilo.
+LIVE_COMPRESSION_TRIGGER_TOKENS = int(os.getenv("LIVE_COMPRESSION_TRIGGER_TOKENS", "24000"))
+LIVE_COMPRESSION_TARGET_TOKENS = int(os.getenv("LIVE_COMPRESSION_TARGET_TOKENS", "16000"))
+
+
+def live_compression_config() -> dict:
+    """`context_window_compression` para la config Live ({} si está apagada)."""
+    if LIVE_COMPRESSION_TRIGGER_TOKENS <= 0:
+        return {}
+    return {
+        "context_window_compression": {
+            "trigger_tokens": LIVE_COMPRESSION_TRIGGER_TOKENS,
+            "sliding_window": {"target_tokens": LIVE_COMPRESSION_TARGET_TOKENS},
+        }
+    }
+
+
+def live_config(
+    system_prompt: str | None = None,
+    extra_config: dict | None = None,
+    voice: str | None = None,
+) -> dict:
     """Gemini Live session config. Optional settings are only sent when set,
     so an unset env var keeps the model default."""
     return {
@@ -27,7 +71,7 @@ def live_config(system_prompt: str | None = None, extra_config: dict | None = No
         "speech_config": {
             "voice_config": {
                 "prebuilt_voice_config": {
-                    "voice_name": GEMINI_VOICE_NAME,
+                    "voice_name": voice or GEMINI_VOICE_NAME,
                 }
             }
         },
@@ -40,15 +84,22 @@ def live_config(system_prompt: str | None = None, extra_config: dict | None = No
             else {}
         ),
         **({"temperature": GEMINI_TEMPERATURE} if GEMINI_TEMPERATURE is not None else {}),
+        # Caps the context billed on every turn (see config.live_compression_config);
+        # an operator switching it off still gets Gemini's default sliding window,
+        # since without any window audio+video sessions end after ~2 minutes.
+        **(live_compression_config() or {"context_window_compression": {"sliding_window": {}}}),
         **(extra_config or {}),
     }
 
 
 class GeminiLiveClient:
-    def __init__(self):
+    def __init__(self, *, api_key: str | None = None, model: str | None = None, voice: str | None = None):
+        # Event flow keeps the env-configured credentials; the academy injects its own.
+        self.model = model or GEMINI_LIVE_MODEL
+        self.voice = voice or GEMINI_VOICE_NAME
         self.client = genai.Client(
             http_options={"api_version": "v1beta"},
-            api_key=GEMINI_API_KEY,
+            api_key=api_key or GEMINI_API_KEY,
         )
         self._ctx = None
         self.session = None
@@ -73,10 +124,10 @@ class GeminiLiveClient:
     async def connect(
         self, system_prompt: str | None = None, extra_config: dict | None = None
     ):
-        config = live_config(system_prompt, extra_config)
+        config = live_config(system_prompt, extra_config, self.voice)
 
         ctx = self.client.aio.live.connect(
-            model=GEMINI_LIVE_MODEL, config=config
+            model=self.model, config=config
         )
         self.session = await ctx.__aenter__()
         self._ctx = ctx
@@ -232,7 +283,29 @@ class GeminiLiveClient:
                         self._receiving_output = False
 
                     if sc.turn_complete:
-                        logger.info("[gemini] turn complete")
+                        usage = getattr(response, "usage_metadata", None)
+                        if usage:
+                            # Lo que se cobró en este turno: sirve para verificar
+                            # que la compresión mantiene el contexto acotado.
+                            # Desglose por modalidad (texto/audio): el precio de
+                            # entrada difiere, así que sin esto el costo es un rango.
+                            def _by_modality(details) -> str:
+                                return ",".join(
+                                    f"{getattr(d.modality, 'name', d.modality)}={d.token_count}"
+                                    for d in (details or [])
+                                ) or "-"
+
+                            logger.info(
+                                "[gemini] turn complete (tokens: prompt=%s response=%s total=%s"
+                                " | in[%s] out[%s])",
+                                getattr(usage, "prompt_token_count", None),
+                                getattr(usage, "response_token_count", None),
+                                getattr(usage, "total_token_count", None),
+                                _by_modality(getattr(usage, "prompt_tokens_details", None)),
+                                _by_modality(getattr(usage, "response_tokens_details", None)),
+                            )
+                        else:
+                            logger.info("[gemini] turn complete")
                         self._receiving_output = False
                         self._user_text_buffer = ""
                         if self.turn_complete_callback:

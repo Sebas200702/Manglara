@@ -260,9 +260,14 @@ def test_voice_session_uses_context_compression():
     FakeGemini.instances.clear()
     _use(VoiceAdmission())
     asyncio.run(asyncio.wait_for(main.ws_voice(FakeSocket()), timeout=2))
-    cfg = FakeGemini.instances[0].extra_config or {}
-    check(cfg.get("context_window_compression") == {"sliding_window": {}},
-          "voice session asks Gemini for a sliding context window")
+    import gemini_client
+    from config import live_compression_config
+
+    # The window comes from the shared live_config (tunable trigger/target).
+    cfg = gemini_client.live_config("prompt", FakeGemini.instances[0].extra_config)
+    check(cfg.get("context_window_compression") == live_compression_config()["context_window_compression"],
+          "voice session asks Gemini for the tunable sliding context window")
+    check("session_resumption" in cfg, "voice session keeps session resumption")
 
 
 def test_live_config_defaults_send_no_temperature_or_vad():
@@ -298,7 +303,9 @@ def test_voice_vad_silence_is_configurable():
     check(cfg.get("realtime_input_config") == {
         "automatic_activity_detection": {"silence_duration_ms": 700}
     }, "VOICE_VAD_SILENCE_MS set: end-of-speech silence sent")
-    check(cfg.get("context_window_compression") == {"sliding_window": {}},
+    import gemini_client
+
+    check("context_window_compression" in gemini_client.live_config("prompt", cfg),
           "VAD setting keeps the sliding context window")
 
 
@@ -369,7 +376,7 @@ def test_only_the_first_turn_is_told_to_greet():
     async def one_doc():
         return [{"id": "d1", "name": "Cartilla"}]
 
-    async def context(ids, text, names=None):
+    async def context(ids, text, names=None, recent=None):
         return "[Página 3]\n5 módulos"
 
     saved = (main.list_active_documents, main.retrieve_context)

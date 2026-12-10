@@ -9,6 +9,7 @@ test('rechazo indica descarte y permite reiniciar; error privado nunca se muestr
 
 test('read rejection and busy turn are non fatal; everything else ends the session', () => {
   expect(academicErrorAction('ACADEMIC_READ_INVALID')).toBe('read-rejected')
+  expect(academicErrorAction('ACADEMIC_READ_UNAVAILABLE')).toBe('read-unavailable')
   expect(academicErrorAction('ACADEMIC_TURN_BUSY')).toBe('turn-busy')
   expect(academicErrorAction('RESPONSE_BLOCKED')).toBe('fatal')
   expect(academicErrorAction('')).toBe('fatal')

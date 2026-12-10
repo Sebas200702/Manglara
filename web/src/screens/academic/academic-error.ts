@@ -23,8 +23,9 @@ export const TURN_BUSY_RETRY_MS = 1500
 export const TURN_BUSY_MAX_RETRIES = 5
 
 /** Códigos no fatales: la sesión sigue abierta; cualquier otro error la termina. */
-export const academicErrorAction = (code: string): 'read-rejected' | 'turn-busy' | 'text-failed' | 'fatal' => {
+export const academicErrorAction = (code: string): 'read-rejected' | 'read-unavailable' | 'turn-busy' | 'text-failed' | 'fatal' => {
   if (code === 'ACADEMIC_READ_INVALID') return 'read-rejected'
+  if (code === 'ACADEMIC_READ_UNAVAILABLE') return 'read-unavailable'
   if (code === 'ACADEMIC_TURN_BUSY') return 'turn-busy'
   if (code === 'ACADEMIC_TEXT_FAILED' || code === 'ACADEMIC_TEXT_BLOCKED') return 'text-failed'
   return 'fatal'

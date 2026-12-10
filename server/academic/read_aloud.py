@@ -12,6 +12,8 @@ READ_PACES = {
     "fast": "a ritmo ágil, sin perder claridad",
 }
 READ_ERROR = "ACADEMIC_READ_INVALID"
+# Síntesis fallida (cuota, red, límites del modelo): el fragmento es válido; no es un rechazo.
+READ_UNAVAILABLE_ERROR = "ACADEMIC_READ_UNAVAILABLE"
 
 
 class ReadRejected(ValueError):

@@ -311,6 +311,7 @@ export const useAcademicTutor = () => {
       onError: (message) => {
         const action = academicErrorAction(message)
         if (action === 'read-rejected') return reader.current?.rejected()
+        if (action === 'read-unavailable') return reader.current?.unavailable()
         if (action === 'text-failed') {
           // La respuesta escrita falló: se avisa en el hilo y la sesión sigue abierta.
           clearTimeout(responseTimer.current)

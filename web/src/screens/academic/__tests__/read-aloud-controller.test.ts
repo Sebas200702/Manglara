@@ -146,6 +146,15 @@ test('a question while paused does not restart the reading', () => {
   expect(log.spoken.length).toBe(1)
 })
 
+test('an unavailable synthesis stops reading instead of skipping valid paragraphs', () => {
+  const { reader, log } = make()
+  reader.load(paragraphs, 0)
+  reader.unavailable()
+  expect(log.spoken.map((s) => s.text)).toEqual(['Párrafo 1.'])
+  expect(reader.snapshot.status).toBe('idle')
+  expect(last(log)).toEqual(['stopped', 10, 0, 3])
+})
+
 test('a rejected fragment is skipped without audio', () => {
   const { reader, log, fire } = make()
   reader.load(paragraphs, 0)

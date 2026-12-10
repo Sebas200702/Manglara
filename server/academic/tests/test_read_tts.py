@@ -197,6 +197,20 @@ class ReadTtsSocketTest(unittest.TestCase):
                 ws.send_json({"type": "end-of-test"})
                 until(ws, "error")
 
+    def test_unsynthesizable_valid_fragment_reports_unavailable_not_invalid(self):
+        speaker = FakeSpeaker(fail=True)
+        live = MagicMock()
+        live.connect = AsyncMock(side_effect=RuntimeError("live-down"))
+        stack, _, ws = tts_session(speaker, live=live)
+        with stack, ws as ws:
+            self.assertEqual(ws.receive_json(), {"type": "session_ready"})
+            ws.send_json({"type": "read", "text": FIRST, "pace": "normal"})
+            self.assertEqual(ws.receive_json(), {"type": "error", "message": "ACADEMIC_READ_UNAVAILABLE"})
+            ws.send_json({"type": "read", "text": "Texto ajeno", "pace": "normal"})
+            self.assertEqual(ws.receive_json(), {"type": "error", "message": "ACADEMIC_READ_INVALID"})
+            ws.send_json({"type": "end-of-test"})
+            until(ws, "error")
+
 
 if __name__ == "__main__":
     unittest.main()

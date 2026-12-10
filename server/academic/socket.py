@@ -13,7 +13,7 @@ from academic.gateway import COOKIE, gateway_call, valid_token
 from academic.context_types import AcademicContext
 from academic.view_context import require_view
 from academic.output_gate import READ_PCM_LIMIT, OutputGate, PolicyStop
-from academic.read_aloud import READ_ERROR, READ_SESSION_BUDGET, ReadRejected, read_instruction, send_read_turn, source_for_reads, validated_fragment
+from academic.read_aloud import READ_ERROR, READ_SESSION_BUDGET, READ_UNAVAILABLE_ERROR, ReadRejected, read_instruction, send_read_turn, source_for_reads, validated_fragment
 from academic.read_tts import DEFAULT_TTS_MODEL, ReadSpeaker
 from academic.reviewer import AcademicReviewer
 from academic.text_answer import DEFAULT_TEXT_LITE_MODEL, DEFAULT_TEXT_MODEL, TextTutor
@@ -224,8 +224,8 @@ async def voice(ws: WebSocket):
                     except Exception:
                         pass
                 reads["pending"] -= 1
-                try:
-                    await ws.send_json({"type": "error", "message": READ_ERROR})
+                try:  # fragmento válido que no pudo sintetizarse: no es un rechazo (READ_ERROR)
+                    await ws.send_json({"type": "error", "message": READ_UNAVAILABLE_ERROR})
                 except Exception:
                     pass
 
@@ -274,9 +274,11 @@ async def voice(ws: WebSocket):
                     try:
                         if (reads["pending"] or reads["question"] or text_turn["busy"] or (gate and gate.busy)
                                 or reads["count"] >= READ_SESSION_BUDGET):
-                            raise ReadRejected(READ_ERROR)
+                            raise ReadRejected("busy_or_budget")
                         fragment = validated_fragment(msg.get("text"), msg.get("pace"), normalized_source)
-                    except ReadRejected:
+                    except ReadRejected as rejected:
+                        # Solo el motivo (sin texto de la lección) para distinguir turno ocupado de fragmento ajeno.
+                        logger.warning("Academic read rejected: %s", "busy_or_budget" if str(rejected) == "busy_or_budget" else "invalid_fragment")
                         await ws.send_json({"type": "error", "message": READ_ERROR})
                         continue
                     if read_speaker:

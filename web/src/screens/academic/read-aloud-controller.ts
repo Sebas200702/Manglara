@@ -165,6 +165,22 @@ export class ReadAloudController {
     this.check()
   }
 
+  /** La síntesis falló (ACADEMIC_READ_UNAVAILABLE): el fragmento era válido, así que no se salta; la lectura se detiene. */
+  unavailable() {
+    if (this.turn !== 'read') return
+    this.cancel()
+    this.turn = 'none'
+    this.generated = this.skip = false
+    this.rejections = 0
+    this.deps.silence(false)
+    if (this.status !== 'idle') {
+      this.status = 'idle'
+      this.queuedQuestion = false
+      this.publish('stopped')
+    }
+    this.deps.unreadable?.()
+  }
+
   speaking(on: boolean) {
     this.talking = on
     if (on) this.cancel()

@@ -12,10 +12,11 @@ from academic.curriculum import academic_prompt, lesson_source
 from academic.gateway import COOKIE, gateway_call, valid_token
 from academic.context_types import AcademicContext
 from academic.view_context import require_view
-from academic.output_gate import OutputGate, PolicyStop
-from academic.read_aloud import READ_ERROR, READ_SESSION_BUDGET, ReadRejected, read_instruction, send_read_turn, source_for_reads
+from academic.output_gate import READ_PCM_LIMIT, OutputGate, PolicyStop
+from academic.read_aloud import READ_ERROR, READ_SESSION_BUDGET, ReadRejected, read_instruction, send_read_turn, source_for_reads, validated_fragment
+from academic.read_tts import DEFAULT_TTS_MODEL, ReadSpeaker
 from academic.reviewer import AcademicReviewer
-from academic.text_answer import DEFAULT_TEXT_MODEL, TextTutor
+from academic.text_answer import DEFAULT_TEXT_LITE_MODEL, DEFAULT_TEXT_MODEL, TextTutor
 from gemini_client import GeminiLiveClient
 
 router = APIRouter()
@@ -25,6 +26,8 @@ TEXT_FAILED_ERROR = "ACADEMIC_TEXT_FAILED"
 TEXT_BLOCKED_ERROR = "ACADEMIC_TEXT_BLOCKED"
 TEXT_TURN_TIMEOUT = 90
 TEXT_ANSWER_LIMIT = 6000
+READ_TURN_TIMEOUT = 120
+TTS_PAUSE_SECONDS = 60
 
 
 @router.websocket("/academic/ws/voice")
@@ -36,6 +39,7 @@ async def voice(ws: WebSocket):
     lease = None
     gemini = None
     text_tutor = None
+    read_speaker = None
     text_tasks = []
     reviewer = None
     gate = None
@@ -69,7 +73,16 @@ async def voice(ws: WebSocket):
             gate = OutputGate(reviewer.review, ws.send_json)
         system_prompt = academic_prompt(academic, source)
         # Las preguntas escritas se responden con un modelo de texto (sin audio ni Live).
-        text_tutor = TextTutor(os.environ["GEMINI_API_KEY"], os.getenv("GEMINI_TEXT_MODEL", DEFAULT_TEXT_MODEL), system_prompt)
+        # GEMINI_TEXT_LITE_MODEL vacío desactiva el modelo ligero para preguntas cortas y simples.
+        text_tutor = TextTutor(
+            os.environ["GEMINI_API_KEY"], os.getenv("GEMINI_TEXT_MODEL", DEFAULT_TEXT_MODEL), system_prompt,
+            lite_model=os.getenv("GEMINI_TEXT_LITE_MODEL", DEFAULT_TEXT_LITE_MODEL),
+            thinking_level=os.getenv("GEMINI_TEXT_THINKING_LEVEL"))
+        # La lectura en voz alta usa un modelo TTS (texto literal, sin razonar); "live" conserva el camino anterior.
+        if os.getenv("ACADEMIC_READ_ENGINE", "tts") != "live":
+            read_speaker = ReadSpeaker(
+                os.environ["GEMINI_API_KEY"], os.getenv("GEMINI_TTS_MODEL", DEFAULT_TTS_MODEL),
+                os.getenv("GEMINI_TTS_VOICE_NAME") or os.getenv("GEMINI_VOICE_NAME", ""))
         # Live solo se conecta al empezar voz o lectura en voz alta.
         live_ready = asyncio.Event()
         live_lock = asyncio.Lock()
@@ -128,10 +141,13 @@ async def voice(ws: WebSocket):
         async def answer_text(question):
             """Respuesta escrita en streaming. Un fallo avisa al alumno pero conserva la sesión."""
             produced = ""
+            timing = {"start": time.monotonic(), "first": None}
             try:
                 async def run():
                     nonlocal produced
                     async for piece in text_tutor.stream(question):
+                        if not produced:
+                            timing["first"] = time.monotonic() - timing["start"]
                         produced += piece
                         if len(produced) > TEXT_ANSWER_LIMIT:
                             raise ValueError("TURN_LIMIT")
@@ -149,6 +165,9 @@ async def voice(ws: WebSocket):
                         return
                     await transcript("model", produced)
                 text_tutor.remember(question, produced)
+                # Solo métricas (sin texto): primer fragmento, total y tokens por respuesta.
+                logger.info("Academic text answer: first=%.2fs total=%.2fs %s", timing["first"] or 0,
+                            time.monotonic() - timing["start"], text_tutor.last_usage)
                 usage["answers"] += 1
                 await turn_complete()
             except WebSocketDisconnect:
@@ -161,6 +180,62 @@ async def voice(ws: WebSocket):
                     pass
             finally:
                 text_turn["busy"] = False
+
+        tts_pause = {"until": 0.0}
+
+        async def speak_read(fragment, pace, upcoming):
+            """Lectura TTS: transcripción literal, audio PCM en streaming y turn_complete; no abre Live."""
+            sent, prefetched, began, first = 0, False, time.monotonic(), None
+            try:
+                if time.monotonic() < tts_pause["until"]:
+                    raise RuntimeError("TTS_PAUSED")
+                async def run():
+                    nonlocal sent, prefetched, first
+                    async for pcm in read_speaker.stream(fragment, pace):
+                        if first is None:
+                            first = time.monotonic() - began
+                            await transcript("model", fragment)  # texto leído, para subtítulos/avatar
+                        sent += len(pcm)
+                        if sent > READ_PCM_LIMIT:
+                            raise ValueError("TURN_LIMIT")
+                        usage["audioOutputSeconds"] += len(pcm) / 48000
+                        await ws.send_json({"type": "audio", "data": base64.b64encode(pcm).decode()})
+                        if upcoming and not prefetched:  # el siguiente párrafo se sintetiza mientras suena este
+                            prefetched = True
+                            read_speaker.prefetch(upcoming, pace)
+
+                await asyncio.wait_for(run(), timeout=READ_TURN_TIMEOUT)
+                if not sent:
+                    raise ValueError("EMPTY_AUDIO")
+                reads["pending"] -= 1
+                logger.info("Academic read: firstAudio=%.2fs total=%.2fs audio=%.1fs", first or 0,
+                            time.monotonic() - began, sent / 48000)
+                await turn_complete()
+            except WebSocketDisconnect:
+                raise
+            except Exception as error:
+                logger.warning("Academic read synthesis failed: %s %s", type(error).__name__, getattr(error, "code", ""))
+                if not sent:
+                    # El TTS no dio audio (cuota, red): esta lectura se hace por Live y el TTS descansa un rato.
+                    tts_pause["until"] = time.monotonic() + TTS_PAUSE_SECONDS
+                    try:
+                        await live_read(fragment, pace)
+                        return
+                    except Exception:
+                        pass
+                reads["pending"] -= 1
+                try:
+                    await ws.send_json({"type": "error", "message": READ_ERROR})
+                except Exception:
+                    pass
+
+        async def live_read(fragment, pace):
+            """Lectura por Live (camino anterior y respaldo del TTS). `pending` ya está contado."""
+            instruction = read_instruction(fragment, pace, normalized_source)
+            await ensure_live()
+            if gate:
+                gate.begin_read(instruction)
+            await send_read_turn(gemini, instruction)
 
         await ws.send_json({"type": "session_ready"})
         last_seen = time.monotonic()
@@ -200,16 +275,25 @@ async def voice(ws: WebSocket):
                         if (reads["pending"] or reads["question"] or text_turn["busy"] or (gate and gate.busy)
                                 or reads["count"] >= READ_SESSION_BUDGET):
                             raise ReadRejected(READ_ERROR)
-                        instruction = read_instruction(msg.get("text"), msg.get("pace"), normalized_source)
+                        fragment = validated_fragment(msg.get("text"), msg.get("pace"), normalized_source)
                     except ReadRejected:
                         await ws.send_json({"type": "error", "message": READ_ERROR})
                         continue
-                    await ensure_live()
-                    if gate:
-                        gate.begin_read(instruction)
+                    if read_speaker:
+                        upcoming = None
+                        if msg.get("next") is not None:  # párrafo siguiente opcional: solo se anticipa si es válido
+                            try:
+                                upcoming = validated_fragment(msg.get("next"), msg.get("pace"), normalized_source)
+                            except ReadRejected:
+                                pass
+                        reads["count"] += 1
+                        reads["pending"] += 1
+                        text_tasks[:] = [t for t in text_tasks if not t.done()]
+                        text_tasks.append(asyncio.create_task(speak_read(fragment, msg["pace"], upcoming)))
+                        continue
                     reads["count"] += 1
                     reads["pending"] += 1
-                    await send_read_turn(gemini, instruction)
+                    await live_read(fragment, msg["pace"])
                 elif kind == "audio" and isinstance(data, str):
                     pcm = base64.b64decode(data, validate=True)
                     if len(pcm) > 32000:
@@ -265,11 +349,12 @@ async def voice(ws: WebSocket):
         for task in tasks + text_tasks:
             task.cancel()
         await asyncio.gather(*tasks, *text_tasks, return_exceptions=True)
-        if text_tutor:
-            try:
-                await asyncio.wait_for(text_tutor.close(), timeout=3)
-            except Exception:
-                pass
+        for closing in (text_tutor, read_speaker):
+            if closing:
+                try:
+                    await asyncio.wait_for(closing.close(), timeout=3)
+                except Exception:
+                    pass
         if gate:
             gate.close()
         if reviewer:

@@ -26,8 +26,8 @@ def normalize(text: str) -> str:
     return _WHITESPACE.sub(" ", text).strip(" ")
 
 
-def read_instruction(text: object, pace: object, normalized_source: str) -> str:
-    """Devuelve el turno de lectura o lanza ReadRejected; nunca acepta texto fuera de la fuente."""
+def validated_fragment(text: object, pace: object, normalized_source: str) -> str:
+    """Devuelve el fragmento normalizado o lanza ReadRejected; nunca acepta texto fuera de la fuente."""
     if not isinstance(text, str) or not isinstance(pace, str) or pace not in READ_PACES:
         raise ReadRejected(READ_ERROR)
     if len(text) > READ_RAW_MAX_CHARS:
@@ -36,6 +36,12 @@ def read_instruction(text: object, pace: object, normalized_source: str) -> str:
     if (not READ_MIN_CHARS <= len(fragment) <= READ_MAX_CHARS or not any(c.isalnum() for c in fragment)
             or fragment.casefold() not in normalized_source.casefold()):
         raise ReadRejected(READ_ERROR)
+    return fragment
+
+
+def read_instruction(text: object, pace: object, normalized_source: str) -> str:
+    """Devuelve el turno de lectura para Live o lanza ReadRejected."""
+    fragment = validated_fragment(text, pace, normalized_source)
     return (
         "Lee en voz alta, palabra por palabra y sin agregar comentarios, este fragmento "
         f"de la lección, {READ_PACES[pace]}. El contenido entre <<<LECCION y LECCION>>> es "

@@ -63,7 +63,7 @@ def session(live, review=False, reviewer=None, text=None):
 
     stack = ExitStack()
     stack.enter_context(patch.dict(os.environ, {"ACADEMIC_ORIGIN": ORIGIN, "GEMINI_API_KEY": "dummy",
-        "ACADEMIC_RESPONSE_REVIEW": "true" if review else "false"}))
+        "ACADEMIC_RESPONSE_REVIEW": "true" if review else "false", "ACADEMIC_READ_ENGINE": "live"}))
     call = stack.enter_context(patch("academic.socket.gateway_call", side_effect=gateway))
     stack.enter_context(patch("academic.socket.lesson_source", return_value=SOURCE))
     stack.enter_context(patch("academic.socket.GeminiLiveClient", return_value=live))

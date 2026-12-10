@@ -11,6 +11,7 @@ class FakeTextTutor:
         self.release = threading.Event()
         self.questions = []
         self.history = []
+        self.last_usage = {}
         self.closed = False
         self.args = args
         FakeTextTutor.instances.append(self)

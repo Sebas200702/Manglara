@@ -1,8 +1,7 @@
 import { ArrowUp, BookOpen, Lightbulb, Mic, Sparkles, Volume2 } from "lucide-react";
 import { useState } from "react";
 import { academicSuggestions, type SuggestionId } from "./academic-suggestions";
-import { AcademicReadPlayer } from "./academic-read-player";
-import { AcademicCallView } from "./academic-call-view";
+import { AcademicMessageTyping } from "./academic-message-typing";
 import type { AcademicTutor } from "./use-academic-tutor";
 
 const ICONS = { read: Volume2, summary: Sparkles, example: Lightbulb } as const;
@@ -16,13 +15,13 @@ export const AcademicPanelView = ({ tutor }: { tutor: AcademicTutor }) => {
     if (id === "read") tutor.requestRead();
     else tutor.ask(label);
   };
-  if (tutor.callActive && !tutor.showTranscript) return <AcademicCallView tutor={tutor} />;
+  // In a call the stage owns the screen (avatar, "Colgar", live caption); the thread is the "Ver transcripción" view.
+  if (tutor.callActive && !tutor.showTranscript) return null;
   return (
     <section aria-label="Conversación" className="academic-conversation academic-panel-conversation">
       {tutor.callActive && (
         <div className="academic-call-bar">
           <button type="button" onClick={() => tutor.setShowTranscript(false)}>Volver a la llamada</button>
-          <button type="button" onClick={tutor.endCall}>Terminar llamada</button>
         </div>
       )}
       <p className="academic-context-pill">
@@ -54,8 +53,8 @@ export const AcademicPanelView = ({ tutor }: { tutor: AcademicTutor }) => {
             <p>{message.text}</p>
           </div>
         ))}
+        <AcademicMessageTyping visible={tutor.typing} />
       </div>
-      {tutor.readPlayer && <AcademicReadPlayer tutor={tutor} />}
       <div className="academic-composer-area">
         <form
           className="academic-composer"

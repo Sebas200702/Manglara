@@ -2,7 +2,9 @@ import { ArrowUp, Leaf, MessageCircle, Mic, X } from "lucide-react";
 import { useRef } from "react";
 import { Avatar } from "../../components/avatar/avatar";
 import { MangroveVideo } from "../../components/brand/mangrove-video";
+import { AcademicMessageTyping } from "./academic-message-typing";
 import { AcademicPanelView } from "./academic-panel-view";
+import { AvatarStageControls, AvatarStagePoster } from "./avatar-stage";
 import { useAcademicTutor } from "./use-academic-tutor";
 import "./academic-screen.css";
 import "./academic-conversation.css";
@@ -13,7 +15,7 @@ export const AcademicScreen = () => {
   const tutor = useAcademicTutor();
   const input = useRef<HTMLInputElement | null>(null);
   return (
-    <main className={`academic-studio${tutor.panelLayout ? " is-lesson-panel" : ""}${tutor.panelLayout && tutor.avatarActive ? " is-avatar-on" : ""}${tutor.callActive && !tutor.showTranscript ? " is-call" : ""}`}>
+    <main className={`academic-studio${tutor.panelLayout ? " is-lesson-panel" : ""}${tutor.panelLayout ? ` is-stage-${tutor.stageMode}` : ""}${tutor.callActive && !tutor.showTranscript ? " is-call" : ""}`}>
       {tutor.panelLayout && <h1 className="sr-only">{tutor.academic?.lessonTitle ?? "Manglara"}</h1>}
       <header hidden={tutor.panelLayout} className="academic-studio-header">
         <div className="academic-studio-title">
@@ -35,7 +37,7 @@ export const AcademicScreen = () => {
       )}
       <div className="academic-workspace">
         <section aria-label="Avatar Manglara" className="academic-stage">
-          {tutor.panelLayout ? null : <MangroveVideo />}
+          {tutor.panelLayout ? <AvatarStagePoster tutor={tutor} /> : tutor.avatarWanted && <MangroveVideo />}
           <div className={`academic-avatar${tutor.speaking ? " is-speaking" : ""}`}>
             <Avatar
               state={
@@ -106,7 +108,10 @@ export const AcademicScreen = () => {
           )}
         </section>
         {tutor.panelLayout ? (
-          <AcademicPanelView tutor={tutor} />
+          <>
+            <AvatarStageControls tutor={tutor} />
+            <AcademicPanelView tutor={tutor} />
+          </>
         ) : (
         <section aria-label="Conversación" className="academic-conversation">
           <header className="academic-chat-heading">
@@ -168,6 +173,7 @@ export const AcademicScreen = () => {
                 <p>{message.text}</p>
               </div>
             ))}
+            <AcademicMessageTyping visible={tutor.typing} />
           </div>
           <form
             className="academic-composer"

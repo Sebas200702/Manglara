@@ -7,6 +7,15 @@ import { connectAcademicFrame } from './academic-embed'
 import { academicError, academicErrorAction, TURN_BUSY_MAX_RETRIES, TURN_BUSY_RETRY_MS } from './academic-error'
 import type { AcademicStatus, ReadAction, ReadParagraph } from './academic-embed-types'
 import { ReadAloudController, type ReadPace, type ReadSnapshot } from './read-aloud-controller'
+import { preloadAvatar } from '../../components/app-shell/preload-avatar'
+import { avatarShouldRender, shouldLoadAvatar, stageCameraDistance, stageFps, stageMode, stagePixelRatio } from './panel-stage-state'
+
+/** Agrega un fragmento al hilo: el mismo rol continúa el mensaje (streaming), otro rol abre uno nuevo. */
+export const appendMessage = (items: AcademicMessage[], role: AcademicMessage['role'], text: string): AcademicMessage[] => {
+  const last = items.at(-1)
+  if (last?.role === role) return [...items.slice(0, -1), { ...last, text: (last.text + text).slice(-20000) }]
+  return [...items.slice(-99), { role, text }]
+}
 
 const IDLE_READING: ReadSnapshot = { status: 'idle', index: 0, total: 0, id: null, pace: 'normal' }
 
@@ -38,6 +47,9 @@ export const useAcademicTutor = () => {
   // Full-screen tutor (standalone or the Moodle activity): the avatar stage is always on screen. The host announces
   // the docked panel within milliseconds; until then (grace period) no avatar is created.
   const [fullLayout, setFullLayout] = useState(false)
+  // Stage on screen + page visible: the avatar renders (and animates) only then.
+  const [stageOnScreen, setStageOnScreen] = useState(false)
+  const [pageVisible, setPageVisible] = useState(() => document.visibilityState !== 'hidden')
   const [readable, setReadable] = useState(false)
   const [callActive, setCallActive] = useState(false)
   const inFrame = window.parent !== window
@@ -55,7 +67,7 @@ export const useAcademicTutor = () => {
   const reader = useRef<ReadAloudController | null>(null)
   if (!reader.current) {
     reader.current = new ReadAloudController({
-      speak: (text, pace) => client.current?.sendRead(text, pace) ?? false,
+      speak: (text, pace, next) => client.current?.sendRead(text, pace, next) ?? false,
       progress: (state, id, index, total) => frame.current?.readProgress(state, id, index, total),
       silence: (on) => { silenced.current = on; tapGeneration.current++; client.current?.setPlaybackSilenced(on); if (on) avatar.current?.interrupt() },
       sendQuestion: () => {
@@ -109,7 +121,7 @@ export const useAcademicTutor = () => {
   useEffect(() => {
     if (!academic) return
     if (!inFrame) { setFullLayout(true); return }
-    const timer = setTimeout(() => setFullLayout(true), 400)
+    const timer = setTimeout(() => setFullLayout(true), 1000)
     return () => clearTimeout(timer)
   }, [academic, inFrame])
 
@@ -144,9 +156,12 @@ export const useAcademicTutor = () => {
     return () => abort.abort()
   }, [])
 
-  // The avatar renders only while it is on screen (voice call or read aloud; always when standalone) and is
-  // created on first need. It receives a copy of the audio for lip-sync; playback never depends on it.
-  const avatarActive = (fullLayout && !panelLayout) || callActive || reading.status !== 'idle'
+  // The character loads in the background as soon as the layout is decided (panel or full screen), without blocking
+  // the composer. It renders only while its stage is on screen and the page is visible. It receives a copy of the
+  // audio for lip-sync; playback never depends on it.
+  const avatarWanted = shouldLoadAvatar(panelLayout, fullLayout)
+  const mode = stageMode(callActive, reading.status)
+  const avatarActive = avatarShouldRender(avatarWanted, avatarReady, stageOnScreen, pageVisible)
   const feedTap = useCallback((pcm: ArrayBuffer, delayMs: number) => {
     const generation = tapGeneration.current
     setTimeout(() => {
@@ -154,22 +169,45 @@ export const useAcademicTutor = () => {
     }, delayMs)
   }, [])
   useEffect(() => {
-    if (!avatarActive || avatar.current || !container.current) return
-    const controller = new AvatarController(container.current, {
-      onReady: () => setAvatarReady(true),
-      onError: () => setAvatarError(true),
-    })
-    avatar.current = controller
-    void controller.init().catch(() => setAvatarError(true))
-  }, [avatarActive])
+    if (panelLayout) preloadAvatar()
+  }, [panelLayout])
+  useEffect(() => {
+    const node = container.current
+    if (!node || typeof IntersectionObserver === 'undefined') { setStageOnScreen(true); return }
+    const observer = new IntersectionObserver((entries) => setStageOnScreen(entries.some((entry) => entry.isIntersecting)))
+    observer.observe(node)
+    const onVisibility = () => setPageVisible(document.visibilityState !== 'hidden')
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => { observer.disconnect(); document.removeEventListener('visibilitychange', onVisibility) }
+  }, [])
+  useEffect(() => {
+    if (!avatarWanted || avatar.current || !container.current) return
+    // Parsing the model is one long task: let the composer paint and become interactive first, then load in idle time.
+    const node = container.current
+    let cancelled = false
+    const create = () => {
+      if (cancelled || avatar.current) return
+      const controller = new AvatarController(node, {
+        onReady: () => setAvatarReady(true),
+        onError: () => setAvatarError(true),
+      }, { maxPixelRatio: stagePixelRatio(panelLayout), cameraDistance: stageCameraDistance(panelLayout) })
+      avatar.current = controller
+      void controller.init().catch(() => setAvatarError(true))
+    }
+    const idle = (window as { requestIdleCallback?: (run: () => void, options?: { timeout: number }) => number }).requestIdleCallback
+    let handle: number | undefined
+    const frame = requestAnimationFrame(() => { handle = idle ? idle(create, { timeout: 600 }) : window.setTimeout(create, 150) })
+    return () => { cancelled = true; cancelAnimationFrame(frame); if (handle !== undefined && !idle) clearTimeout(handle) }
+  }, [avatarWanted, panelLayout])
   useEffect(() => () => { stop(); avatar.current?.dispose(); avatar.current = null }, [stop])
   useEffect(() => {
-    const live = avatarActive && avatarReady
-    avatarLive.current = live
-    client.current?.setAudioTap(live ? feedTap : null)
-    if (live) void avatar.current?.activate().catch(() => setAvatarError(true))
-    else avatar.current?.deactivate()
-  }, [avatarActive, avatarReady, feedTap])
+    avatarLive.current = avatarActive
+    client.current?.setAudioTap(avatarActive ? feedTap : null)
+    if (avatarActive) {
+      avatar.current?.setFrameRate(stageFps(mode, panelLayout))
+      void avatar.current?.activate().catch(() => setAvatarError(true))
+    } else avatar.current?.deactivate()
+  }, [avatarActive, feedTap, mode, panelLayout])
 
   useEffect(() => {
     avatar.current?.setState(speaking ? 'speaking' : connected ? 'listening' : 'idle')
@@ -237,11 +275,7 @@ export const useAcademicTutor = () => {
         const typed = role === 'model' && textTurn.current
         // La voz de una lectura no se vuelca al hilo: es el texto de la lección.
         if (role === 'model' && !typed && reader.current?.readTurn) { if (!silenced.current) avatar.current?.feedTranscript(text); return }
-        setMessages((items) => {
-          const last = items.at(-1)
-          if (last?.role === role) return [...items.slice(0, -1), { ...last, text: (last.text + text).slice(-20000) }]
-          return [...items.slice(-99), { role, text }]
-        })
+        setMessages((items) => appendMessage(items, role, text))
         if (role === 'model' && !typed) {
           if (!silenced.current) avatar.current?.feedTranscript(text)
           const fresh = freshTurn.current
@@ -392,7 +426,9 @@ export const useAcademicTutor = () => {
   const requestRead = () => frame.current?.readRequest()
   const close = () => { stop(); frame.current?.close() }
   const canStart = Boolean(academic && (avatarReady || avatarError) && !connected && !connecting)
-  return { container, conversation, avatarActive, academic, error, avatarError, avatarReady, canStart, panelLayout, connected, speaking, connecting, responding, hasResponse, messages, readable, callActive, muted, caption, showTranscript, setShowTranscript, startCall, endCall, toggleMute, start, close, stop, send, ask, requestRead, reading, readActive, readPlayer, readControl, setReadPace, status }
+  /** Pregunta escrita en curso sin ningún fragmento de respuesta todavía: muestra "escribiendo". */
+  const typing = responding && textTurn.current && messages.at(-1)?.role === 'user'
+  return { typing, container, conversation, avatarActive, avatarWanted, stageMode: mode, academic, error, avatarError, avatarReady, canStart, panelLayout, connected, speaking, connecting, responding, hasResponse, messages, readable, callActive, muted, caption, showTranscript, setShowTranscript, startCall, endCall, toggleMute, start, close, stop, send, ask, requestRead, reading, readActive, readPlayer, readControl, setReadPace, status }
 }
 
 export type AcademicTutor = ReturnType<typeof useAcademicTutor>

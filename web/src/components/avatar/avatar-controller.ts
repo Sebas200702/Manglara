@@ -144,6 +144,10 @@ export interface AvatarControllerOptions {
   fps?: number;
   /** Render at the node's CSS size whatever the devicePixelRatio (video capture). */
   ignoreDevicePixelRatio?: boolean;
+  /** Cap the canvas pixel ratio (small docked stages gain nothing from a high-DPI buffer). */
+  maxPixelRatio?: number;
+  /** Camera distance of the "upper" framing (default 1.5; wide, short stages need more room around the head). */
+  cameraDistance?: number;
 }
 
 /**
@@ -305,7 +309,9 @@ export class AvatarController {
       // TalkingHead multiplies this by devicePixelRatio.
       modelPixelRatio: this.options.ignoreDevicePixelRatio
         ? 1 / (window.devicePixelRatio || 1)
-        : 1,
+        : this.options.maxPixelRatio
+          ? Math.min(1, this.options.maxPixelRatio / (window.devicePixelRatio || 1))
+          : 1,
     });
     this.head = head;
     this.alignAudioGraph(head);
@@ -324,7 +330,7 @@ export class AvatarController {
       if (this.disposed) return; // disposed mid-load → dispose() handles teardown
       // Framing tuned for the Manglara character (big afro): "head" view
       // crops her — "upper" + extra distance shows hair and shoulders.
-      head.setView("upper", { cameraDistance: 1.5, cameraY: 0.5 });
+      head.setView("upper", { cameraDistance: this.options.cameraDistance ?? 1.5, cameraY: 0.5 });
       this.registerBodyLanguage(head);
       this.setupMouthSprite(head);
       // Single per-frame hook, wired before any streaming starts so the mouth

@@ -481,9 +481,10 @@ export class VoiceClient {
   }
 
   /** Academia: reads one lesson fragment aloud verbatim (server validates it against the page source). */
-  sendRead(text: string, pace: "slow" | "normal" | "fast"): boolean {
+  sendRead(text: string, pace: "slow" | "normal" | "fast", next?: string): boolean {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
-    this.ws.send(JSON.stringify({ type: "read", text, pace }));
+    // `next` (optional) lets the server synthesize the following paragraph while this one plays.
+    this.ws.send(JSON.stringify(next ? { type: "read", text, pace, next } : { type: "read", text, pace }));
     return true;
   }
 

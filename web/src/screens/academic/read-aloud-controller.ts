@@ -13,7 +13,7 @@ export interface ReadSnapshot {
 
 export interface ReaderDeps {
   /** Envía un párrafo al modelo; false si no hay sesión. */
-  speak: (text: string, pace: ReadPace) => boolean
+  speak: (text: string, pace: ReadPace, next?: string) => boolean
   progress: (state: ReadProgressState, id: number | null, index: number, total: number) => void
   /** Descarta audio y transcripción de un turno de lectura abandonado. */
   silence: (on: boolean) => void
@@ -194,7 +194,7 @@ export class ReadAloudController {
     this.generated = false
     this.skip = false
     this.deps.silence(false)
-    if (!this.deps.speak(this.paragraphs[this.index].text, this.pace)) {
+    if (!this.deps.speak(this.paragraphs[this.index].text, this.pace, this.paragraphs[this.index + 1]?.text)) {
       this.turn = 'none'
       this.status = 'paused'
       return this.publish('paused')

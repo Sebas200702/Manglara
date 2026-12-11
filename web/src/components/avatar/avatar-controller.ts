@@ -10,6 +10,7 @@ import { LipsyncEn } from "@met4citizen/talkinghead/modules/lipsync-en.mjs";
 import { spanishTextToUnits, unitsDuration } from "./lipsync-es";
 import { VisemeDriver } from "./viseme-driver";
 import { guardAudioContext, isContextUsable } from "./audio-context-guard";
+import { silenceAvatarOutput } from "./silent-output";
 import { LazyStreamGate } from "./lazy-stream-gate";
 import { blendLipShapes } from "./lip-shapes";
 import type { LipShape } from "./lip-shapes";
@@ -461,11 +462,7 @@ export class AvatarController {
     this.resetVisemeState("startStream");
     if (options.silent) {
       // The voice is played elsewhere: keep this graph silent (analyser and HeadAudio taps stay connected).
-      try {
-        head.audioStreamGainNode.disconnect(head.audioReverbNode);
-      } catch {
-        // already disconnected
-      }
+      silenceAvatarOutput(head);
     }
 
     // AFTER streamStart: it recreates the AudioContext when the requested sample
